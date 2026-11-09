@@ -140,7 +140,8 @@ def test_hires_override_normalizes():
     o = ur._hires_override({"hires_model": _hm(model=" m.safetensors ", vae="Default", lora="",
                                                sampler=" euler ", cfg="6.5", clip_skip="-2")})
     assert o == {"model": "m.safetensors", "vae": "", "lora": "None", "sampler": "euler", "scheduler": "",
-                 "cfg": 6.5, "clip_skip": -2}
+                 "cfg": 6.5, "clip_skip": -2, "model_type": "checkpoint", "text_encoders": [], "clip_type": "",
+                 "gguf_options": None, "steps": None}
     o = ur._hires_override({"hires_model": _hm(vae="x.vae", lora="a:1:1+b:0.5:0.5", cfg="", clip_skip=None)})
     assert o["vae"] == "x.vae" and o["lora"] == "a:1:1 + b:0.5:0.5" and o["cfg"] is None and o["clip_skip"] is None
     assert ur._hires_override({"hires_model": _hm(clip_skip=0)})["clip_skip"] == 0   # 0 = "none", still an override
@@ -573,3 +574,67 @@ def test_render_settings_unhashable_garbage_values_do_not_raise():
                                              _r(vae=["v"], lora=["l"])]})
     assert len(out["setups"]) == 2
     json.dumps(out)
+
+
+# --------------------------------------------------------------------------- diffusion / GGUF models
+
+def _dm(**kw):
+    base = _hm(model="MOSS/x.safetensors", model_type="diffusion_model", text_encoders=["qwen.safetensors"],
+               clip_type="moss_image", vae="flux2-vae.safetensors", steps=10)
+    base.update(kw)
+    return base
+
+
+def test_diffusion_override_needs_text_encoders_and_a_vae():
+    assert _fields(_cfg(_dm()))[0] == []
+    assert _fields(_cfg(_dm(text_encoders=[])))[0] == ["hires_model.text_encoders"]
+    assert _fields(_cfg(_dm(text_encoders=["", "  "])))[0] == ["hires_model.text_encoders"]
+    assert _fields(_cfg(_dm(vae="Default")))[0] == ["hires_model.vae"]
+    assert _fields(_cfg(_dm(vae="")))[0] == ["hires_model.vae"]
+    assert _fields(_cfg(_dm(model_type="llm")))[0] == ["hires_model.model_type"]
+    assert _fields(_cfg(_dm(steps=0)))[0] == ["hires_model.steps"]
+    assert _fields(_cfg(_dm(steps=151)))[0] == ["hires_model.steps"]
+    assert _fields(_cfg(_hm(steps=None)))[0] == []        # a checkpoint needs neither encoders nor a VAE
+
+
+def test_diffusion_override_is_normalized():
+    o = ur._hires_override({"hires_model": _dm(text_encoders=[" qwen.safetensors ", "", 3], steps="12")})
+    assert o["model_type"] == "diffusion_model" and o["text_encoders"] == ["qwen.safetensors"]
+    assert o["clip_type"] == "moss_image" and o["gguf_options"] is None and o["steps"] == 12
+    assert ur._effective_item(_item(), o)["steps"] == 12
+    tagged = ur._tag_hires_output({}, o)
+    assert tagged["upscale_hires_model_type"] == "diffusion_model" and tagged["upscale_hires_text_encoders"] == ["qwen.safetensors"]
+    assert tagged["upscale_hires_steps"] == 12
+    assert "upscale_hires_model_type" not in ur._tag_hires_output({}, ur._hires_override({"hires_model": _hm()}))
+
+
+def test_diffusion_override_loads_through_the_diffusion_loader_with_the_named_vae(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    rig.existing["diffusion_models"] = {"MOSS/x.safetensors"}
+    rig.existing["text_encoders"] = {"qwen.safetensors"}
+    rig.existing["vae"].add("flux2-vae.safetensors")
+    calls = []
+
+    def fake_diffusion(**kw):
+        calls.append(kw)
+        return _Patcher(kw["model_name"]), f"clip:{kw['model_name']}", None
+    monkeypatch.setattr(ur, "load_diffusion_model_and_clip", fake_diffusion)
+    job, manifest = rig.run(_cfg(_dm(), steps=[{"mode": "hires_only", "upscale_ratios": "1.5", "hires_denoise": "0.3", "hires_steps": 0}]))
+    assert job["status"] == "complete", job["error"]
+    assert rig.ckpt_calls == []                                   # never the checkpoint loader
+    assert calls[0]["model_name"] == "MOSS/x.safetensors" and calls[0]["model_type"] == "diffusion_model"
+    assert calls[0]["text_encoder_paths"] == ["qwen.safetensors"] and calls[0]["clip_type_str"] == "moss_image"
+    assert rig.vae_calls == ["flux2-vae.safetensors"] and rig.upscale_calls[0]["vae"] == "explicit"
+    assert rig.upscale_calls[0]["config"]["steps"] == 10          # the override's steps reach the sampler
+    assert manifest["items"][0]["upscale_hires_model_type"] == "diffusion_model"
+
+
+def test_diffusion_override_with_a_missing_model_or_encoder_is_a_job_error(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    rig.existing["vae"].add("flux2-vae.safetensors")
+    job, _ = rig.run(_cfg(_dm(), steps=_STEPS))
+    assert job["status"] == "error" and "MOSS/x.safetensors" in job["error"]
+    rig.existing["diffusion_models"] = {"MOSS/x.safetensors"}
+    job, _ = rig.run(_cfg(_dm(), steps=_STEPS))
+    assert job["status"] == "error" and "qwen.safetensors" in job["error"]
+

@@ -112,7 +112,8 @@ function _ensureUpscaleStepFields(step) {
 // HiRes model override (job level): run every HiRes pass through a different checkpoint (+ LoRA stack).
 // "" / null mean "keep each image's own value". Old presets have no hires_model: they are disabled.
 function _defaultHiresModel() {
-    return { enabled: false, model: '', vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, source: '' };
+    return { enabled: false, model: '', model_type: 'checkpoint', text_encoders: [], clip_type: '', gguf_options: null,
+             vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, steps: null, source: '' };
 }
 
 // Always a complete, detached hires_model object. Numbers stay as given (even a bad one) so validation can flag it.
@@ -127,6 +128,11 @@ function _normalizeHiresModel(h) {
     }
     d.enabled = !!h.enabled;
     d.model = str(h.model, '');
+    d.model_type = str(h.model_type, '') || 'checkpoint';
+    d.text_encoders = Array.isArray(h.text_encoders) ? h.text_encoders.filter(function(t) { return typeof t === 'string' && t.trim(); }) : [];
+    d.clip_type = str(h.clip_type, '');
+    d.gguf_options = (h.gguf_options && typeof h.gguf_options === 'object' && !Array.isArray(h.gguf_options)) ? h.gguf_options : null;
+    d.steps = numOrNull(h.steps);
     d.vae = str(h.vae, '');
     d.lora = str(h.lora, '').trim() === '' ? 'None' : h.lora;
     d.sampler = str(h.sampler, '');
@@ -184,6 +190,7 @@ function _upNumList(v) {
 function _upIsInt(n) { return n !== null && Math.floor(n) === n; }
 
 var _HIRES_MODES = ['hires_only', 'model_then_hires', 'florence2_hires'];
+var _HIRES_MODEL_TYPES = ['checkpoint', 'diffusion_model', 'gguf'];
 
 // "None"/"" or "name:m:c + name2:m" (strengths optional, numeric when present)
 function _validLoraStack(s) {
@@ -296,6 +303,16 @@ function validateUpscaleConfig(cfg, opts) {
             if (hk === null || !_upIsInt(hk) || hk < -24 || hk > 24) err('', 'hires_model.clip_skip', 'HiRes clip skip must be a whole number from -24 to 24');
         }
         if (!_validLoraStack(hm.lora)) err('', 'hires_model.lora', 'LoRA stack must be name:model:clip entries joined with +');
+        var mt = hm.model_type || 'checkpoint';
+        if (_HIRES_MODEL_TYPES.indexOf(mt) < 0) err('', 'hires_model.model_type', "Unknown model type '" + mt + "'");
+        else if (mt !== 'checkpoint') {
+            if (!hm.text_encoders.length) err('', 'hires_model.text_encoders', 'Choose the text encoder(s) for this diffusion model');
+            if (/^(|default|none)$/i.test(String(hm.vae || '').trim())) err('', 'hires_model.vae', 'A diffusion model has no bundled VAE: pick one');
+        }
+        if (hm.steps !== null) {
+            var hst = _upNum(hm.steps);
+            if (hst === null || !_upIsInt(hst) || hst < 1 || hst > 150) err('', 'hires_model.steps', 'HiRes steps must be a whole number from 1 to 150');
+        }
         var anyHires = c.pipelines.some(function(pipe) {
             return pipe.active !== false && pipe.steps.some(function(s) {
                 return s.active !== false && _HIRES_MODES.indexOf(s.mode) >= 0;
@@ -353,6 +370,13 @@ function presetFromConfig(name, cfg) {
 }
 
 // ---- HiRes model labels (pure; the modal and its picker use these) -----------------------------------
+// "diffusion_model" -> "diffusion model", "gguf" -> "GGUF", checkpoint -> ""
+function hiresModelTypeLabel(t) {
+    if (t === 'diffusion_model') return 'diffusion model';
+    if (t === 'gguf') return 'GGUF';
+    return '';
+}
+
 // "XL/dreamshaper_v8.safetensors" -> "dreamshaper_v8"
 function hiresModelShortName(name) {
     var s = String(name == null ? '' : name).split(/[\\/]/).pop();
@@ -393,6 +417,10 @@ function hiresModelFromSetup(setup, runName) {
     var lora = String(s.lora == null ? '' : s.lora).trim();
     h.enabled = true;
     h.model = String(s.model || '');
+    h.model_type = (typeof s.model_type === 'string' && s.model_type) ? s.model_type : 'checkpoint';
+    h.text_encoders = Array.isArray(s.text_encoders) ? s.text_encoders.filter(function(t) { return typeof t === 'string' && t; }) : [];
+    h.clip_type = typeof s.clip_type === 'string' ? s.clip_type : '';
+    h.steps = (s.steps === null || s.steps === undefined || s.steps === '' || isNaN(Number(s.steps)) || Number(s.steps) < 1) ? null : Number(s.steps);
     h.lora = (lora === '' ? 'None' : lora);
     h.vae = (vae === '' || /^(default|none)$/i.test(vae)) ? '' : vae;
     h.sampler = s.sampler ? String(s.sampler) : '';
@@ -456,6 +484,7 @@ if (typeof module !== 'undefined' && module.exports) {
         countUpscaleOutputs: countUpscaleOutputs,
         _defaultHiresModel: _defaultHiresModel, hiresModelShortName: hiresModelShortName,
         hiresLoraShort: hiresLoraShort, hiresSettingsLine: hiresSettingsLine,
-        hiresModelFromSetup: hiresModelFromSetup, hiresRunsForPicker: hiresRunsForPicker
+        hiresModelFromSetup: hiresModelFromSetup, hiresRunsForPicker: hiresRunsForPicker,
+        hiresModelTypeLabel: hiresModelTypeLabel
     };
 }

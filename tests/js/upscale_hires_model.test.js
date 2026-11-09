@@ -11,7 +11,8 @@ function cfgWith(hm, steps) {
 function fields(r) { return r.errors.map(e => e.field).sort(); }
 
 test('normalize: a missing / partial / garbage hires_model becomes the disabled defaults', () => {
-    const def = { enabled: false, model: '', vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, source: '' };
+    const def = { enabled: false, model: '', model_type: 'checkpoint', text_encoders: [], clip_type: '', gguf_options: null,
+                  vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, steps: null, source: '' };
     assert.deepStrictEqual(E.normalizeUpscaleConfig({ pipelines: [] }).hires_model, def);
     assert.deepStrictEqual(E.normalizeUpscaleConfig(null).hires_model, def);
     assert.deepStrictEqual(E.normalizeUpscaleConfig({ hires_model: 'nope' }).hires_model, def);
@@ -155,8 +156,20 @@ test('hiresSettingsLine: sampler · scheduler · N steps · cfg C · clip K', ()
 
 test('hiresModelFromSetup: fills every field, enables, builds the source label', () => {
     const h = E.hiresModelFromSetup({ model: 'XL/dmd.safetensors', lora: 'a:0.8:0.8', vae: 'sdxl.vae.safetensors', sampler: 'euler', scheduler: 'karras', cfg: 5.5, clip_skip: -2 }, 'Run A');
-    assert.deepStrictEqual(h, { enabled: true, model: 'XL/dmd.safetensors', vae: 'sdxl.vae.safetensors', lora: 'a:0.8:0.8',
-        sampler: 'euler', scheduler: 'karras', cfg: 5.5, clip_skip: -2, source: 'Run A · dmd' });
+    assert.deepStrictEqual(h, { enabled: true, model: 'XL/dmd.safetensors', model_type: 'checkpoint', text_encoders: [], clip_type: '',
+        gguf_options: null, vae: 'sdxl.vae.safetensors', lora: 'a:0.8:0.8',
+        sampler: 'euler', scheduler: 'karras', cfg: 5.5, clip_skip: -2, steps: null, source: 'Run A · dmd' });
+    const f = E.hiresModelFromSetup({ model: 'MOSS/x.safetensors', model_type: 'diffusion_model', text_encoders: ['qwen.safetensors'],
+        clip_type: 'moss_image', vae: 'flux2-vae.safetensors', lora: 'None', sampler: 'er_sde', scheduler: 'beta', steps: 10, cfg: 1.0, clip_skip: 0 }, 'MOSS');
+    assert.strictEqual(f.model_type, 'diffusion_model');
+    assert.deepStrictEqual(f.text_encoders, ['qwen.safetensors']);
+    assert.strictEqual(f.clip_type, 'moss_image');
+    assert.strictEqual(f.steps, 10);
+    assert.strictEqual(E.validateUpscaleConfig(cfgWith(f)).ok, true);
+    // a diffusion model needs its text encoders and a VAE
+    const bad = E.validateUpscaleConfig(cfgWith(Object.assign({}, f, { text_encoders: [], vae: 'Default' })));
+    assert.deepStrictEqual(fields(bad), ['hires_model.text_encoders', 'hires_model.vae']);
+    assert.deepStrictEqual(fields(E.validateUpscaleConfig(cfgWith(Object.assign({}, f, { steps: 0 })))), ['hires_model.steps']);
     const d = E.hiresModelFromSetup({ model: 'm.safetensors', lora: 'None', vae: 'Default', cfg: 'oops' }, '');
     assert.strictEqual(d.vae, '');           // "Default" is not a file name
     assert.strictEqual(d.cfg, null);

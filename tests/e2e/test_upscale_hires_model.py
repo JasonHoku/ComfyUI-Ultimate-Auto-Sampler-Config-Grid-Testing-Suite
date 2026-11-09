@@ -240,10 +240,11 @@ def test_picker_lists_runs_and_setups_and_use_fills_everything(dashboard):
     assert page.evaluate("document.querySelector('#hp-setups .hp-setup img').getAttribute('src')") == IMG
     expect(page.locator("#hp-setups .hp-setup").nth(1).locator("[data-act=hp-use]")).to_be_enabled()
 
-    # a non-checkpoint setup is greyed out and cannot be used
+    # a diffusion-model setup is listed with its type and encoders and can be used too
     flux = rows.nth(2)
-    expect(flux).to_contain_text("Only checkpoints can be the HiRes model")
-    expect(flux.locator("[data-act=hp-use]")).to_be_disabled()
+    expect(flux).to_contain_text("diffusion model")
+    expect(flux).to_contain_text("TE: t5")
+    expect(flux.locator("[data-act=hp-use]")).to_be_enabled()
     assert _hm(d)["model"] == ""
 
     first.locator("[data-act=hp-use]").click()
@@ -265,8 +266,9 @@ def test_picker_lists_runs_and_setups_and_use_fills_everything(dashboard):
     page.wait_for_function("upscaleModalState.jobId === 'upscale_t1'")
     assert len(m.start_bodies) == 1
     assert m.start_bodies[0]["upscale_config"]["hires_model"] == {
-        "enabled": True, "model": CKPT, "vae": VAE, "lora": "a.safetensors:0.8:0.8", "sampler": "euler_ancestral",
-        "scheduler": "normal", "cfg": 5, "clip_skip": -2, "source": "Sexy-IL-mon2 · damnIllustriousPony"}
+        "enabled": True, "model": CKPT, "model_type": "checkpoint", "text_encoders": [], "clip_type": "stable_diffusion", "gguf_options": None,
+        "vae": VAE, "lora": "a.safetensors:0.8:0.8", "sampler": "euler_ancestral",
+        "scheduler": "normal", "cfg": 5, "clip_skip": -2, "steps": 30, "source": "Sexy-IL-mon2 · damnIllustriousPony"}
 
     # typing over a field forgets the "from" line (it no longer describes the settings)... after the job ends
     m.status_seq = [{"status": "complete", "completed": 1, "total": 1, "outputs": 1, "current_step": "", "error": None}]
@@ -445,4 +447,25 @@ def test_a_server_that_was_not_restarted_keeps_the_override_off(dashboard):
     d.page.locator("#upscale-start-btn").click()
     expect(d.page.locator("#upscale-start-btn")).to_be_disabled()
     assert m.start_bodies and m.start_bodies[-1]["upscale_config"]["hires_model"]["enabled"] is False
+
+
+def test_use_on_a_diffusion_setup_fills_type_encoders_and_steps_and_needs_a_vae(dashboard):
+    d = dashboard
+    HiresMock(d, presets=[])
+    _fresh(d)
+    _open(d)
+    _pick_from_run(d, "Other-run")
+    d.page.locator("#hp-setups .hp-setup").first.locator("[data-act=hp-use]").click()
+    hm = _hm(d)
+    assert hm["model_type"] == "diffusion_model" and hm["text_encoders"] == ["t5.safetensors"] and hm["clip_type"] == "flux"
+    assert hm["steps"] == 20 and hm["model"] == "flux/flux1-dev.safetensors"
+    expect(_hm_field(d, "model_type")).to_have_value("diffusion_model")
+    expect(_hm_field(d, "text_encoders")).to_have_value("t5.safetensors")
+    expect(_hm_field(d, "steps")).to_have_value("20")
+    # the setup's VAE was "Default": a diffusion model has none bundled, so Run is blocked until one is picked
+    expect(_hm_field(d, "vae")).to_have_class(re.compile(r"upm-invalid"))
+    expect(d.page.locator("#upscale-start-btn")).to_be_disabled()
+    _hm_field(d, "vae").select_option(VAE)
+    expect(_hm_field(d, "vae")).not_to_have_class(re.compile(r"upm-invalid"))
+    expect(d.page.locator("#upscale-start-btn")).to_be_enabled()
 

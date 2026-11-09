@@ -141,7 +141,9 @@ async function fetchUpscaleModels() {
             upscaleModalState.availableModels = data.upscale_models || [];
             upscaleModalState.modelLists = {
                 checkpoints: data.checkpoints || [], vae: data.vae || [],
-                samplers: data.samplers || [], schedulers: data.schedulers || []
+                samplers: data.samplers || [], schedulers: data.schedulers || [],
+                diffusion_models: data.diffusion_models || [], unet_gguf: data.unet_gguf || [],
+                text_encoders: (data.text_encoders || []).concat(data.clip_gguf || []), clip_types: data.clip_types || []
             };
         }
     } catch (e) { console.error('Failed to fetch upscale models:', e); }
@@ -483,9 +485,36 @@ function _renderHiresModelSection(config, callbacks, reRender) {
     headRow.appendChild(pickBtn);
     box.appendChild(headRow);
 
-    body.appendChild(_makeSelect('Checkpoint:', _hmListOptions('-- choose a checkpoint --', lists.checkpoints, hm.model), hm.model, function(v) {
+    body.appendChild(_makeSelect('Model type:', [
+        { value: 'checkpoint', label: 'Checkpoint' },
+        { value: 'diffusion_model', label: 'Diffusion model (separate text encoders + VAE)' },
+        { value: 'gguf', label: 'GGUF diffusion model' },
+    ], hm.model_type || 'checkpoint', function(v) {
+        hm.model_type = v; hm.model = ''; hm.text_encoders = []; hm.clip_type = '';
+        edited();
+        reRender();    // the model / text-encoder fields depend on the type
+    }, 'hires_model.model_type'));
+    var isCkptType = (hm.model_type || 'checkpoint') === 'checkpoint';
+    var modelList = isCkptType ? lists.checkpoints : (hm.model_type === 'gguf' ? lists.unet_gguf : lists.diffusion_models);
+    body.appendChild(_makeSelect(isCkptType ? 'Checkpoint:' : 'Model:', _hmListOptions(isCkptType ? '-- choose a checkpoint --' : '-- choose a model --', modelList, hm.model), hm.model, function(v) {
         hm.model = v; edited();
     }, 'hires_model.model'));
+    if (!isCkptType) {
+        var teRow = _makeInput('Text encoders:', hm.text_encoders.join(', '), 'comma-separated file names', function(v) {
+            hm.text_encoders = v.split(',').map(function(t) { return t.trim(); }).filter(function(t) { return t; });
+            edited();
+        }, 'hires_model.text_encoders');
+        body.appendChild(teRow);
+        body.appendChild(_makeSelect('Add encoder:', [{ value: '', label: 'Add text encoder…' }].concat((lists.text_encoders || []).map(function(x) { return { value: x, label: x }; })), '', function(v) {
+            if (!v) return;
+            if (hm.text_encoders.indexOf(v) < 0) hm.text_encoders = hm.text_encoders.concat([v]);
+            teRow.querySelector('input').value = hm.text_encoders.join(', ');
+            edited();
+        }, 'hires_model.text_encoders_add'));
+        body.appendChild(_makeSelect('CLIP type:', _hmListOptions('-- choose --', lists.clip_types, hm.clip_type), hm.clip_type, function(v) {
+            hm.clip_type = v; edited();
+        }, 'hires_model.clip_type'));
+    }
 
     var loraInputRow = _makeInput('LoRA stack:', hm.lora === 'None' ? '' : hm.lora, 'None  (name:model:clip + name:model:clip)', function(v) {
         v = v.trim();
@@ -505,7 +534,7 @@ function _renderHiresModelSection(config, callbacks, reRender) {
     body.appendChild(loraAddRow);
     fillLoras();
 
-    body.appendChild(_makeSelect('VAE:', _hmListOptions('Session default', lists.vae, hm.vae), hm.vae, function(v) {
+    body.appendChild(_makeSelect('VAE:', _hmListOptions(isCkptType ? 'Session default' : '-- required for a diffusion model --', lists.vae, hm.vae), hm.vae, function(v) {
         hm.vae = v; edited();
     }, 'hires_model.vae'));
     body.appendChild(_makeSelect('Sampler:', _hmListOptions("Image's own", lists.samplers, hm.sampler), hm.sampler, function(v) {
@@ -516,6 +545,7 @@ function _renderHiresModelSection(config, callbacks, reRender) {
     }, 'hires_model.scheduler'));
     body.appendChild(_hmOptNumber('CFG:', hm.cfg, 0, 100, 0.5, "image's own", 'hires_model.cfg', function(v) { hm.cfg = v; edited(); }));
     body.appendChild(_hmOptNumber('Clip skip:', hm.clip_skip, -24, 24, 1, "image's own", 'hires_model.clip_skip', function(v) { hm.clip_skip = v; edited(); }));
+    body.appendChild(_hmOptNumber('Steps:', hm.steps, 1, 150, 1, "step's HiRes steps, else image's own", 'hires_model.steps', function(v) { hm.steps = v; edited(); }));
 
     showSource();
     body.appendChild(sourceLine);
@@ -616,8 +646,7 @@ function _openHiresPicker(onPick) {
             var row = _hmEl('div', 'display: flex; gap: 8px; align-items: center; padding: 6px; border: 1px solid #333; border-radius: 4px; margin-bottom: 6px; background: #232323;');
             row.className = 'hp-setup';
             row.setAttribute('data-setup', String(s.id));
-            var isCkpt = !s.model_type || s.model_type === 'checkpoint';
-            if (!isCkpt) row.style.opacity = '0.55';
+            var typeLabel = hiresModelTypeLabel(s.model_type);
             var thumb = _hmEl('img', 'width: 48px; height: 48px; object-fit: cover; border-radius: 3px; background: #111; flex-shrink: 0;');
             thumb.alt = '';
             thumb.loading = 'lazy';     // a run may list dozens of setups: only the rows on screen fetch their image
@@ -626,14 +655,17 @@ function _openHiresPicker(onPick) {
             var info = _hmEl('div', 'flex: 1; min-width: 0;');
             var title = _hmEl('div', 'color: #fff; font-weight: bold; word-break: break-all;', hiresModelShortName(s.model));
             title.title = String(s.model || '');
+            if (typeLabel) title.appendChild(_hmEl('span', 'margin-left: 6px; font-size: 10px; font-weight: normal; color: #8fdc8f;', typeLabel));
             info.appendChild(title);
+            if (typeLabel && Array.isArray(s.text_encoders) && s.text_encoders.length) {
+                info.appendChild(_hmEl('div', 'font-size: 10px; color: #999; word-break: break-all;', 'TE: ' + s.text_encoders.map(hiresModelShortName).join(', ') + (s.vae ? ' · VAE: ' + hiresModelShortName(s.vae) : '')));
+            }
             var lora = hiresLoraShort(s.lora);
             if (lora) info.appendChild(_hmEl('div', 'font-size: 10px; color: #cc99ff; word-break: break-all;', 'LoRA: ' + lora));
             info.appendChild(_hmEl('div', 'font-size: 10px; color: #999;', hiresSettingsLine(s)));
             var badges = _hmEl('div', 'margin-top: 2px; font-size: 10px;');
             if (s.favorites) badges.appendChild(_hmEl('span', 'color: #ffcc00; margin-right: 8px;', '★ ' + s.favorites + ' fav'));
             badges.appendChild(_hmEl('span', 'color: #888;', (s.images || 0) + ' img'));
-            if (!isCkpt) badges.appendChild(_hmEl('span', 'color: #ffaa55; margin-left: 8px;', 'Only checkpoints can be the HiRes model'));
             info.appendChild(badges);
             row.appendChild(info);
             var use = _upmButton(null, 'Use', _UPM_BTN + 'background: var(--accent); color: #000; font-weight: bold;', function() {
@@ -643,8 +675,6 @@ function _openHiresPicker(onPick) {
                 if (cb) cb(h);
             });
             use.setAttribute('data-act', 'hp-use');
-            use.disabled = !isCkpt;
-            if (!isCkpt) use.style.opacity = '0.4';
             row.appendChild(use);
             right.appendChild(row);
         });

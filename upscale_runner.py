@@ -25,7 +25,7 @@ import torch
 import numpy as np
 from PIL import Image as PILImage
 
-from .model_loader import load_checkpoint, load_vae_by_name
+from .model_loader import load_checkpoint, load_vae_by_name, load_diffusion_model_and_clip
 from .batch_encoding import encode_prompt_with_combinators, encode_pair_cached
 from .regional_prompt import append_to_base
 from .image_generation import upscale_image, decode_latent_with_vae, create_image_metadata
@@ -43,6 +43,7 @@ ALREADY_RUNNING_MSG = "An upscale job is already running for this session"
 _ACTIVE_STATES = ("running", "cancelling")
 _VALID_MODES = ("hires_only", "model_only", "model_then_hires", "seedvr2", "florence2_hires")
 _HIRES_MODES = ("hires_only", "model_then_hires", "florence2_hires")   # modes with a HiRes sampling pass
+_HIRES_MODEL_TYPES = ("checkpoint", "diffusion_model", "gguf")          # what a HiRes model override can load
 
 
 class UpscaleCancelled(Exception):
@@ -231,6 +232,20 @@ def _validate_upscale(cfg):
                 err("", "hires_model.clip_skip", "HiRes clip skip must be a whole number from -24 to 24")
         if not _lora_stack_ok(hm.get("lora")):
             err("", "hires_model.lora", "LoRA stack must be name:model:clip entries joined with +")
+        mt = str(hm.get("model_type") or "checkpoint")
+        if mt not in _HIRES_MODEL_TYPES:
+            err("", "hires_model.model_type", f"Unknown model type '{mt}'")
+        elif mt != "checkpoint":
+            tes = hm.get("text_encoders")
+            if not isinstance(tes, list) or not [t for t in tes if isinstance(t, str) and t.strip()]:
+                err("", "hires_model.text_encoders", "Choose the text encoder(s) for this diffusion model")
+            if str(hm.get("vae") or "").strip() in ("", "Default", "None"):
+                err("", "hires_model.vae", "A diffusion model has no bundled VAE: pick one")
+        v = hm.get("steps")
+        if v is not None and v != "":
+            n = _num(v)
+            if not _is_int(n) or n < 1 or n > 150:
+                err("", "hires_model.steps", "HiRes steps must be a whole number from 1 to 150")
         if enabled and not _any_hires_step(cfg):
             warn("", "hires_model.enabled", "HiRes model is set but no step runs a HiRes pass")
     return errors, warnings
@@ -289,12 +304,21 @@ def _hires_override(upscale_config):
     lora = " + ".join(p.strip() for p in str(hm.get("lora") or "").split("+") if p.strip()) or "None"
     cfg_v = _num(hm.get("cfg"))
     cs = _num(hm.get("clip_skip"))
+    st = _num(hm.get("steps"))
+    model_type = str(hm.get("model_type") or "checkpoint").strip() or "checkpoint"
+    tes = hm.get("text_encoders")
+    gguf = hm.get("gguf_options")
     return {
         "model": model, "vae": vae, "lora": lora,
+        "model_type": model_type,
+        "text_encoders": [t.strip() for t in tes if isinstance(t, str) and t.strip()] if isinstance(tes, list) else [],
+        "clip_type": str(hm.get("clip_type") or "").strip(),
+        "gguf_options": gguf if isinstance(gguf, dict) else None,
         "sampler": str(hm.get("sampler") or "").strip(),
         "scheduler": str(hm.get("scheduler") or "").strip(),
         "cfg": cfg_v,
         "clip_skip": int(cs) if _is_int(cs) else None,
+        "steps": int(st) if _is_int(st) and st >= 1 else None,
     }
 
 
@@ -311,6 +335,8 @@ def _effective_item(item, override):
         eff["cfg"] = override["cfg"]
     if override.get("clip_skip") is not None:
         eff["clip_skip"] = override["clip_skip"]
+    if override.get("steps"):
+        eff["steps"] = override["steps"]   # used when the step's own HiRes steps is 0
     return eff
 
 
@@ -322,6 +348,12 @@ def _tag_hires_output(meta, override):
     if not override:
         return meta
     meta["upscale_hires_model"] = override["model"]
+    if override.get("model_type") and override["model_type"] != "checkpoint":
+        meta["upscale_hires_model_type"] = override["model_type"]
+        if override.get("text_encoders"):
+            meta["upscale_hires_text_encoders"] = list(override["text_encoders"])
+    if override.get("steps"):
+        meta["upscale_hires_steps"] = override["steps"]
     if override.get("lora") and override["lora"] != "None":
         meta["upscale_hires_lora"] = override["lora"]
     if override.get("vae"):
@@ -625,10 +657,27 @@ def _run_upscale_thread(job, target_items, upscale_config, meta, manifest_data, 
         lora_defs = []
         if override:
             model_name = override["model"]
-            if not _exists("checkpoints", model_name):
-                _fail(f"HiRes model checkpoint '{model_name}' not found in ComfyUI/models/checkpoints/. "
-                      f"Pick an installed checkpoint, or turn the HiRes model override off.")
-                return
+            if override["model_type"] == "checkpoint":
+                if not _exists("checkpoints", model_name):
+                    _fail(f"HiRes model checkpoint '{model_name}' not found in ComfyUI/models/checkpoints/. "
+                          f"Pick an installed checkpoint, or turn the HiRes model override off.")
+                    return
+            else:
+                # a diffusion / GGUF model: the file lives in one of the unet folders, text encoders are separate
+                # files and there is no bundled VAE
+                if not any(_exists(folder, model_name) for folder in ("unet_gguf", "unet", "diffusion_models")):
+                    _fail(f"HiRes model '{model_name}' not found in ComfyUI/models/diffusion_models/ (or unet, unet_gguf).")
+                    return
+                for _te in override["text_encoders"]:
+                    if not any(_exists(folder, _te) for folder in ("text_encoders", "clip", "clip_gguf")):
+                        _fail(f"HiRes model text encoder '{_te}' not found in ComfyUI/models/text_encoders/.")
+                        return
+                if not override["text_encoders"]:
+                    _fail("HiRes model: a diffusion model needs at least one text encoder.")
+                    return
+                if not override["vae"]:
+                    _fail("HiRes model: a diffusion model has no bundled VAE, pick one.")
+                    return
             if override["vae"]:
                 vae_name = override["vae"]
                 if not _exists("vae", vae_name):
@@ -663,13 +712,23 @@ def _run_upscale_thread(job, target_items, upscale_config, meta, manifest_data, 
         _clean_vram()
 
         if override:
-            print(f"[DashboardUpscale] HiRes model override: {model_name}")
+            print(f"[DashboardUpscale] HiRes model override: {model_name} ({override['model_type']})")
         print(f"[DashboardUpscale] \U0001f504 Loading model: {model_name}")
-        loaded_model, loaded_clip, loaded_vae = load_checkpoint(
-            target_model_name=model_name,
-            ckpt_name=model_name,  # Same as target since we're loading directly
-            use_remote_vae=False,
-        )
+        if override and override["model_type"] != "checkpoint":
+            loaded_model, loaded_clip, loaded_vae = load_diffusion_model_and_clip(
+                model_name=model_name,
+                model_type=override["model_type"],
+                text_encoder_paths=list(override["text_encoders"]),
+                clip_type_str=override["clip_type"] or "stable_diffusion",
+                gguf_options=override["gguf_options"],
+                use_remote_vae=False,
+            )
+        else:
+            loaded_model, loaded_clip, loaded_vae = load_checkpoint(
+                target_model_name=model_name,
+                ckpt_name=model_name,  # Same as target since we're loading directly
+                use_remote_vae=False,
+            )
 
         if override and lora_defs:
             from .lora_utils import load_loras_to_model, LoRAFileNotFoundError
