@@ -8,6 +8,44 @@ import comfy.samplers
 
  
 
+def expand_prompt_structure(item, limit=None):
+    """Expand a (possibly nested) prompt structure into its final prompt strings.
+
+    The rules of parse_prompt_input_nested: a non-list is one prompt, a flat list is OPTIONS, a list
+    holding sub-lists is a SEQUENCE (Cartesian product of its parts, joined with ", ").
+    `limit` returns only the first `limit` prompts without building the rest: the first N results of a
+    product only ever use the first N entries of each part, so every part is cut to N as well.
+    """
+    # Base Case: string/primitive -> single option
+    if not isinstance(item, list):
+        return [str(item)]
+
+    # Flat list of strings -> OPTIONS (OR logic)
+    if not any(isinstance(sub, list) for sub in item):
+        options = [str(x) for x in item]
+        return options if limit is None else options[:limit]
+
+    # List containing sub-lists -> SEQUENCE (AND logic, Cartesian product)
+    # Each element is recursively resolved into its options, then we take the product
+    normalized_groups = [expand_prompt_structure(sub, limit) for sub in item]
+    combinations = itertools.product(*normalized_groups)
+    if limit is not None:
+        combinations = itertools.islice(combinations, limit)
+    return [", ".join(combo) for combo in combinations]
+
+
+def count_prompt_structure(item):
+    """How many prompts expand_prompt_structure(item) returns, without expanding anything."""
+    if not isinstance(item, list):
+        return 1
+    if not any(isinstance(sub, list) for sub in item):
+        return len(item)
+    total = 1
+    for sub in item:
+        total *= count_prompt_structure(sub)
+    return total
+
+
 def parse_prompt_input_nested(prompt_input: str):
     """
     Parse prompt input that supports plain text and arbitrarily deep nested arrays.
@@ -36,29 +74,6 @@ def parse_prompt_input_nested(prompt_input: str):
                             "Photo of, a dog, in space, sleeping"]
     """
 
-    def recursive_cartesian(item):
-        """Recursively expand nested prompt structures into flat string options."""
-        # Base Case: string/primitive -> single option
-        if not isinstance(item, list):
-            return [str(item)]
-
-        # Check if this list contains any sub-lists
-        has_nested = any(isinstance(sub, list) for sub in item)
-
-        # Flat list of strings -> OPTIONS (OR logic)
-        if not has_nested:
-            return [str(x) for x in item]
-
-        # List containing sub-lists -> SEQUENCE (AND logic, Cartesian product)
-        # Each element is recursively resolved into its options, then we take the product
-        normalized_groups = []
-        for sub in item:
-            normalized_groups.append(recursive_cartesian(sub))
-
-        # Generate Cartesian product across the resolved groups
-        combinations = itertools.product(*normalized_groups)
-        return [", ".join(combo) for combo in combinations]
-
     # Handle None or empty string
     if not prompt_input or prompt_input.strip() == "":
         return [""]
@@ -80,7 +95,154 @@ def parse_prompt_input_nested(prompt_input: str):
         return [""]
 
     # Start the recursion
-    return recursive_cartesian(parsed)
+    return expand_prompt_structure(parsed)
+
+
+SESSION_PROMPTS_MAX = 5000  # prompts listed per source by the Builder's "Load prompts" picker
+
+
+def _prompt_groups_from_positive(positive):
+    """A config's `positive` (plain string, flat option list or nested structure) as Builder prompt groups."""
+    if isinstance(positive, str):
+        return [[positive]] if positive.strip() else []
+    if isinstance(positive, list) and positive:
+        if any(isinstance(part, list) for part in positive):
+            return positive
+        return [[str(part) for part in positive]]
+    return []
+
+
+def _negative_as_text(negative):
+    """A config's `negative` as the Builder's negative text. A list of options becomes its JSON, which
+    parse_prompt_input_nested expands again at run time."""
+    if isinstance(negative, str):
+        return negative
+    if isinstance(negative, list) and negative:
+        return json.dumps(negative, ensure_ascii=False)
+    return ""
+
+
+def _manifest_configs(meta):
+    """The config list a run recorded in its manifest meta, or []. `configs_json` is a JSON string of
+    either a list of configs or {"configs": [...]}."""
+    raw = meta.get("configs_json")
+    if isinstance(raw, (str, bytes)):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    if isinstance(raw, dict):
+        raw = raw.get("configs")
+    return raw if isinstance(raw, list) else []
+
+
+def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
+    """The prompt sets a previous run recorded, for the Builder's "Load prompts" picker.
+
+    Takes a session manifest and returns {"item_count", "favorite_count", "sources": [...]}. A source is
+        {"id", "kind", "positive_groups", "negative", "prompts": [{"text", "images", "favorites"}],
+         "total", "truncated", ...}
+    kind "global" / "custom": the prompt groups of the run's configs (meta.configs_json). One source per
+        distinct (groups, negative) pair; "configs" lists the 1-based positions of the configs that used it.
+    kind "node": the Generator node's own prompt inputs (meta.positive / meta.negative), offered only when
+        a config relied on them (or no configs were recorded).
+    kind "images": every distinct prompt found on the run's images, in generation order. Offered whenever
+        the run has images, so runs without recorded configs (directory scans, old sessions) still load.
+    "positive_groups" is the structure the Builder stores (state.global_positive_groups). "prompts" is its
+    expansion, cut to max_prompts ("total" is the full count), each with the number of images and of
+    favorited images that used that exact prompt. For kind "images" positive_groups is None: the listed
+    prompts are the group, and sending the texts twice would double a payload that can reach megabytes.
+    """
+    if isinstance(manifest, list):  # very old manifests are a bare list of items
+        manifest = {"items": manifest}
+    if not isinstance(manifest, dict):
+        manifest = {}
+    meta = manifest.get("meta") if isinstance(manifest.get("meta"), dict) else {}
+    items = manifest.get("items") if isinstance(manifest.get("items"), list) else []
+    max_prompts = max(1, int(max_prompts))
+
+    usage = {}      # prompt text -> [images, favorites]; manifests are newest first, so walk them backwards
+    negatives = {}  # negative text -> images
+    item_count = 0
+    favorite_count = 0
+    for item in reversed(items):
+        if not isinstance(item, dict):
+            continue
+        item_count += 1
+        favorited = bool(item.get("favorited"))
+        favorite_count += favorited
+        text = item.get("config_positive")  # the prompt as configured, before trigger words were added
+        if not isinstance(text, str) or not text.strip():
+            text = item.get("positive")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        stat = usage.setdefault(text, [0, 0])
+        stat[0] += 1
+        stat[1] += favorited
+        negative = item.get("config_negative")
+        if not isinstance(negative, str):
+            negative = item.get("negative")
+        if isinstance(negative, str):
+            negatives[negative] = negatives.get(negative, 0) + 1
+
+    sources = []
+
+    def add(kind, groups, negative, **extra):
+        total = count_prompt_structure(groups)
+        if total <= 0:
+            return
+        prompts = []
+        for text in expand_prompt_structure(groups, max_prompts):
+            stat = usage.get(text) or (0, 0)
+            prompts.append({"text": text, "images": stat[0], "favorites": stat[1]})
+        source = {"id": f"{kind}-{len(sources) + 1}", "kind": kind, "positive_groups": groups,
+                  "negative": negative, "prompts": prompts, "total": total, "truncated": total > len(prompts)}
+        source.update(extra)
+        sources.append(source)
+
+    by_prompts = {}
+    configs = _manifest_configs(meta)
+    node_inputs_used = not any(isinstance(conf, dict) for conf in configs)
+    for position, conf in enumerate(configs, 1):
+        if not isinstance(conf, dict):
+            continue
+        groups = _prompt_groups_from_positive(conf.get("positive"))
+        if not groups:
+            node_inputs_used = True  # this config ran on the Generator node's own prompt inputs
+            continue
+        negative = _negative_as_text(conf.get("negative"))
+        kind = "global" if conf.get("_prompt_source") == "global" else "custom"
+        key = json.dumps([kind, groups, negative], sort_keys=True, default=str)
+        entry = by_prompts.setdefault(key, {"kind": kind, "groups": groups, "negative": negative,
+                                            "configs": [], "config_names": []})
+        entry["configs"].append(position)
+        name = conf.get("name")
+        if isinstance(name, str) and name.strip():
+            entry["config_names"].append(name.strip())
+    for entry in sorted(by_prompts.values(), key=lambda e: e["kind"] != "global"):  # global prompts first
+        add(entry["kind"], entry["groups"], entry["negative"],
+            configs=entry["configs"], config_names=entry["config_names"])
+
+    node_positive = meta.get("positive")
+    if node_inputs_used and isinstance(node_positive, str) and node_positive.strip():
+        try:
+            parsed = json.loads(node_positive)
+        except (TypeError, ValueError):
+            parsed = None
+        groups = _prompt_groups_from_positive(parsed if isinstance(parsed, list) else node_positive)
+        add("node", groups, meta.get("negative") if isinstance(meta.get("negative"), str) else "")
+
+    if usage:
+        texts = list(usage)[:max_prompts]
+        sources.append({
+            "id": f"images-{len(sources) + 1}", "kind": "images", "positive_groups": None,
+            "negative": max(negatives, key=negatives.get) if negatives else "",  # the most used one
+            "negative_variants": len(negatives),
+            "prompts": [{"text": t, "images": usage[t][0], "favorites": usage[t][1]} for t in texts],
+            "total": len(usage), "truncated": len(usage) > len(texts),
+        })
+
+    return {"item_count": item_count, "favorite_count": favorite_count, "sources": sources}
 
 
 def normalize_str(s):

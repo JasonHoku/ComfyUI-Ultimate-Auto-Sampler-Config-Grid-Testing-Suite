@@ -21,7 +21,9 @@ from .directory_scanner import scan_directory_for_images
 from .run_api import (
     RunTracker, sanitize_session_name_strict, load_manifest_for_fetch, normalize_configs_payload, apply_run_overrides,
     build_run_prompt, resolve_saved_config, saved_config_to_configs_obj, summarize_history, find_in_queue, bundle_response,
+    read_session_manifest,
 )
+from .config_utils import session_prompt_sources
 from .workflow_sweep_collect import USCGSweepCollect, USCGSweepCollectVideo
 import sys
 
@@ -250,6 +252,33 @@ async def load_config(request):
     except Exception as e:
         print(f"[ConfigBuilder] Error loading config: {e}")
         return web.Response(status=500, text=str(e))
+
+
+@server.PromptServer.instance.routes.get("/configbuilder/session_prompts")
+async def get_session_prompts(request):
+    """
+    The prompts a previous run used, for the Builder's "Load prompts" button (Global Prompts section).
+    ?session=<name> (a session NAME, never a path). Answers config_utils.session_prompt_sources(manifest)
+    plus "session": prompt sets from the run's recorded configs and the distinct prompts found on its
+    images. Read-only; retries a torn manifest read like /config_tester/manifest.
+    """
+    try:
+        raw = request.query.get("session", "")
+        for attempt in range(4):
+            status, payload = read_session_manifest(_get_benchmarks_base(), raw)
+            if status != 503 or attempt == 3:
+                break
+            await asyncio.sleep(0.05)
+        if status != 200:
+            return web.json_response(payload, status=status)
+        result = session_prompt_sources(payload)
+        result["session"] = sanitize_session_name_strict(raw)
+        resp = web.json_response(result)
+        resp.enable_compression()
+        return resp
+    except Exception as e:
+        print(f"[ConfigBuilder] Error reading session prompts: {e}")
+        return web.json_response({"error": str(e)}, status=500)
 
 
 # =============================================================================

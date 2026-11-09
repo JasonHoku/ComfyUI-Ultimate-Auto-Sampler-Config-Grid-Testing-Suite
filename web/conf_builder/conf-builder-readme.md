@@ -140,3 +140,17 @@ The refactoring splits the original monolithic `config_builder.js` into four mod
 * **Global Refresh Hooks (`setup`)**:
 * Monkey-patches `app.refreshComboInNodes` and `window.fetch`.
 * This ensures that when a user adds a new model to ComfyUI and hits "Refresh", this custom node detects the event, clears its internal caches (via `utilities`), and re-renders to show the new files immediately.
+
+---
+
+### **5. `conf-builder-load-prompts.js`**
+
+**Role:** The "Load prompts" button of the Global Prompts section. It loads only the prompts of a previous run; `loadSession()` in `conf-builder-main.js` remains the way to restore a whole run.
+
+#### **Major Functions & Sections:**
+
+* `openLoadPromptsModal(node)`: The picker. Lists runs from `/config_tester/list_sessions`, reads the chosen run's prompt sets from `/configbuilder/session_prompts` (Python: `config_utils.session_prompt_sources`), shows one set as a checklist with image and favorite counts, and on "Load prompts" writes `state.global_positive_groups` (and `state.global_negative` when ticked), then calls `saveState()` and `renderUI()`.
+* `buildLoadedGroups(currentGroups, source, selected, mode)`: Pure. Replace with every prompt ticked returns the run's own group structure; a partial selection returns one flat group; Add merges the expanded current prompts and the new ones into one group without duplicates.
+* `describeSource(source)`, `matchesFilter(text, filter)`, `formatPromptCount(n)`: Pure label and filter helpers.
+
+The module has no ComfyUI frontend imports, so the browser test loads it in a bare page.

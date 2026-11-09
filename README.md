@@ -202,6 +202,7 @@ If you'd rather build the graph yourself:
 * **CLIP Encoding Combinators:** Advanced prompt syntax with `AND`, `CAT`, `AVG(weight)`, and `BREAK` keywords for multi-segment conditioning. `AND` creates separate conditioning entries, `CAT` concatenates token contexts, `AVG(0.5)` blends prompts, and `BREAK` forces new 77-token chunks. `COUPLE` splits a prompt into left/right (or top/bottom) regions, see [Prompt Combinators & Regional Prompts (COUPLE)](#prompt-combinators--regional-prompts-couple).
 * **Model-Specific Prompts:** Per-config prompt prefix and suffix fields for model-appropriate quality tags (e.g., prepend `"masterpiece, best quality"` for anime models, append `"4k, photorealistic"` for realistic models).
 * **Recursive Cartesian Prompt Builder:** Visual chip-based prompt editor with `{option1|option2|option3}` syntax that expands into all combinations. Nest multiple groups for exponential prompt variation.
+* **Load Prompts From a Previous Run:** The Builder's Global Prompts section can pull in just the prompts of any earlier session (its global prompts, per-config prompts, or the distinct prompts of its images, each with image and favorite counts), replacing or adding to the current ones. Nothing else in the Builder changes.
 * **Model & LoRA On/Off Switches:** Toggle individual models and LoRAs on/off without removing them from the config. Bypassed entries are omitted from both the preview JSON and the generated config output.
 * **Drag-and-Drop Reorder:** Rearrange models, LoRAs, text encoders, and VAEs by dragging them into your preferred order.
 * **Per-Config Resolutions:** Override the sampler node's global resolution with per-config resolution lists. Each resolution becomes a Cartesian dimension.
@@ -606,7 +607,7 @@ Covered in their own sections: [Job Order & Preview Pass](#job-order--preview-pa
 Located at the top of the interface, this section controls the output session name for your tests.
 
 * **Session Name:** Sets the folder name where results are saved (`ComfyUI/output/benchmarks/{session_name}/`). Enter a descriptive name like `"sdxl_quality_test"` or `"character_lora_comparison"`. Changes automatically update the connected Sampler Grid node.
-* **Load Session:** Load a previously saved session's metadata from a searchable dropdown.
+* **Load Session:** Load a previously saved session's metadata from a searchable dropdown. To bring in only its prompts, use **Load prompts…** in the Global Prompts section (see [Recursive Cartesian Prompt Builder](#recursive-cartesian-prompt-builder)).
 * **Refresh Models/LoRAs:** Reload the list of available models and LoRAs from disk. Use when you've added new files or the dropdowns are showing stale data.
 
 ### Config Management (Save/Load Presets)
@@ -842,6 +843,13 @@ This expands into all combinations (3 × 2 × 2 = 12 prompts):
 - ... etc.
 
 The editor provides a visual chip interface for building and editing these variation groups. Each group is displayed as a clickable chip that can be expanded to add/remove options. Multiple groups can be nested for exponential prompt variation.
+
+**Load prompts from a previous run.** The Global Prompts section has a **Load prompts…** button. It opens a picker that lists your runs, newest first, with a filter box. Pick a run to see the prompts it used, then load them into Global Prompts. Only the prompts change: config arrays, session name and run settings stay as they are (**Load Session** in the top bar restores a whole run instead).
+
+* A run can offer several prompt sets: its **Global prompts**, the **Custom prompts** of individual config arrays, the **Generator node inputs**, and the **Prompts found on the images** (the only set for directory scans and older sessions).
+* Every prompt has a checkbox, the number of images that used it and a ★ count of favorited images. **★ Favorited** keeps only the prompts that produced a favorite. With everything ticked, the run's group structure is loaded exactly as it was; a partial selection loads the ticked prompts as one group.
+* **Replace current prompts** swaps the Global Prompts. **Add to current prompts** keeps yours and appends the new ones: duplicates are skipped and both sides are written out as one list.
+* **Also load the negative prompt** is on for Replace and off for Add until you change it.
 
 ### Prompt Combinators & Regional Prompts (COUPLE)
 
@@ -1593,6 +1601,7 @@ Bot pattern: `POST /run`, post `dashboard_url` to the channel, poll `run_status`
 | Method | Route | Purpose |
 |---|---|---|
 | POST | `/configbuilder/preview` | Body `{state}` (the Builder state); returns `{configs_json}` from the same function the node uses (what the JSON Preview panel shows) |
+| GET | `/configbuilder/session_prompts` | `?session=<name>`; the prompt sets a previous run recorded (from its configs and its images, with per-prompt image and favorite counts). Used by the Builder's **Load prompts…** picker |
 | GET | `/config_tester/dashboard` | The Dashboard as a standalone page, optional `?session=` |
 | GET | `/config_tester/dashboard_bundle_js` | The dashboard's JavaScript bundle (`?v=<hash>`, cached immutable, gzip) |
 | GET | `/config_tester/dashboard_bundle_css` | The dashboard's stylesheet bundle (`?v=<hash>`, cached immutable, gzip) |
@@ -1870,6 +1879,9 @@ After modifying backend Python files, restart ComfyUI. After modifying `web/` JS
 ---
 
 ## 📝 Changelog
+
+### Update 11/9/26: Load prompts from a previous run
+* 📂 **Load prompts:** new button in the Builder's Global Prompts section. Pick an earlier run and load only its prompts (global, per-config, or the distinct prompts found on its images), with per-prompt image and ★ favorite counts, a ★ Favorited shortcut, and Replace or Add. Config arrays, session name and run settings are not touched.
 
 ### Update 11/4/26 (upscale + workflow embedding): Dashboard Upscale phase 2, nodes workflow in every image
 * 🖼️ **Embed ComfyUI Nodes Workflow:** new Run Setting. Every saved PNG/WebP carries the pure-nodes graph, so dropping the image on ComfyUI rebuilds the checkpoint + LoRA + prompt + KSampler setup. Works for upscales, dashboard upscales and distributed worker images too; JPG is not supported.

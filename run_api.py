@@ -54,6 +54,38 @@ def bundle_response(bundle, v, if_none_match, accept_encoding):
     return 200, bundle.body, headers
 
 
+def _resolve_session_manifest(benchmarks_base, raw_session):
+    """A session NAME (never a path) -> (200, None, real manifest path) or (status, error text, None).
+    The file is not opened here; it may still be missing (the caller answers 404)."""
+    session = sanitize_session_name_strict(raw_session)
+    if not session:
+        return 400, "missing or invalid session", None
+    base = os.path.realpath(benchmarks_base)
+    real = os.path.realpath(os.path.join(base, session, "manifest.json"))
+    if not real.startswith(base + os.sep):
+        return 403, "forbidden", None
+    return 200, None, real
+
+
+def read_session_manifest(benchmarks_base, raw_session):
+    """A session's manifest as parsed JSON, for routes that answer with data derived from it.
+
+    Returns (status, payload): 200 and the manifest, or 400 / 403 / 404 / 503 and {"error": ...}.
+    One attempt only, like load_manifest_for_fetch: 503 means the file was unreadable or not valid JSON
+    right now (save_manifest is not atomic), which the route retries a few times before answering.
+    """
+    status, error, real = _resolve_session_manifest(benchmarks_base, raw_session)
+    if error:
+        return status, {"error": error}
+    if not os.path.isfile(real):
+        return 404, {"error": "not found"}
+    try:
+        with open(real, "r", encoding="utf-8") as f:
+            return 200, json.load(f)
+    except (OSError, ValueError):
+        return 503, {"error": "manifest is being written, retry"}
+
+
 def load_manifest_for_fetch(benchmarks_base, raw_session, if_none_match=None):
     """Backend of GET /config_tester/manifest?session=<name> (the dashboard SPA's data fetch).
 
@@ -62,14 +94,9 @@ def load_manifest_for_fetch(benchmarks_base, raw_session, if_none_match=None):
     route retries a few times before answering. The body is the manifest re-serialised COMPACT
     (the on-disk file is indent=4, ~1.9x bigger). ETag = weak validator from mtime_ns + size.
     """
-    session = sanitize_session_name_strict(raw_session)
-    if not session:
-        return 400, json.dumps({"error": "missing or invalid session"}).encode(), {}
-    base = os.path.realpath(benchmarks_base)
-    path = os.path.join(base, session, "manifest.json")
-    real = os.path.realpath(path)
-    if not real.startswith(base + os.sep):
-        return 403, json.dumps({"error": "forbidden"}).encode(), {}
+    status, error, real = _resolve_session_manifest(benchmarks_base, raw_session)
+    if error:
+        return status, json.dumps({"error": error}).encode(), {}
     try:
         st1 = os.stat(real)
     except OSError:

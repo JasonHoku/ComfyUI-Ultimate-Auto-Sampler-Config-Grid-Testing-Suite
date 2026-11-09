@@ -103,6 +103,8 @@ Builder UI could have a + button right next to model strength text input (on its
 
 ## ~~Bug Fix: Batch Encoding Runs Before Job Skip/Continue/Resume check.~~ DONE — verified (tests/test_roadmap_verify.py): `configs_needing_work()` (extracted from the loop) keeps only configs with at least one still-todo plan entry, so finished jobs' prompts are not encoded; all-done encodes nothing. STILL TODO (optional input tracking): with optional model/clip/vae/conditioning/latent inputs connected, `check_if_job_completed` returns -1 and skip is disabled entirely, because the fingerprint knows nothing about upstream nodes. It would need a content hash of each connected input (model/clip/vae weights id, conditioning tensors, latent tensor) stored in the manifest items and compared in the skip check.
 
+## ~~Feature: Builder UI Global Prompts "Load prompts" button: load only the prompts from previous runs.~~ DONE (11/9/26) — picker of previous runs in the Global Prompts section; loads a run's global prompts, per-config prompts, Generator inputs or the distinct prompts found on its images (image + favorite counts per prompt, ★ Favorited shortcut), Replace or Add, optional negative. Nothing else in the Builder changes. Backend `GET /configbuilder/session_prompts` (`config_utils.session_prompt_sources`).
+
 
 #### **7. CivitAI Download Integration** (low priority)
 A button in the builder UI to pack short sha256 into config with an explanation that it can be used to share or move an Ultimate Sampler Config Tester workflow and allow for downloading all models and loras in the workflow from civitAI with a few simple easy clicks. lora_utils has calculate civit model has function in it. dropdown configurable options for where to store each file type.

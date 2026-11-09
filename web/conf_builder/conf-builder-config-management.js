@@ -35,6 +35,7 @@ import {
 
 import { renderDistributionSection, renderDistributionSettingsSection } from './conf-builder-distribution.js';
 import { createWorkflowArrayElement, renderWorkflowSweepSection, newWorkflowArray } from './conf-builder-workflow-sweep.js';
+import { openLoadPromptsModal } from './conf-builder-load-prompts.js';
 
 // 3-level hierarchy: Model Type > Orientation > Sizes
 const RESOLUTION_PRESETS = {
@@ -5639,11 +5640,22 @@ export function renderGlobalPromptsSection(node, container) {
     contentDiv.style.flexDirection = "column";
     contentDiv.style.gap = "12px";
 
-    // Info text
+    // Info text + "Load prompts" (prompts only, from a previous run; see conf-builder-load-prompts.js)
+    const infoRow = document.createElement("div");
+    infoRow.style.cssText = "display: flex; align-items: center; gap: 12px;";
     const info = document.createElement("div");
-    info.style.cssText = "font-size: 11px; color: #999; font-style: italic;";
+    info.style.cssText = "font-size: 11px; color: #999; font-style: italic; flex: 1;";
     info.textContent = "These prompts override the sampler node's positive/negative text inputs for ALL config arrays. Per-config prompts (below) can further override these.";
-    contentDiv.appendChild(info);
+    infoRow.appendChild(info);
+    const loadPromptsBtn = document.createElement("button");
+    loadPromptsBtn.className = "cb-button";
+    loadPromptsBtn.id = "cb-load-prompts-btn";
+    loadPromptsBtn.style.cssText = "margin: 0; flex-shrink: 0;";
+    loadPromptsBtn.textContent = "📂 Load prompts…";
+    loadPromptsBtn.title = "Load only the prompts of a previous run into Global Prompts. Config arrays, session name and run settings are not touched.";
+    loadPromptsBtn.onclick = () => openLoadPromptsModal(node);
+    infoRow.appendChild(loadPromptsBtn);
+    contentDiv.appendChild(infoRow);
 
     // Positive Prompt Editor
     const positiveSection = document.createElement("div");
