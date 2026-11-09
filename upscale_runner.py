@@ -42,6 +42,7 @@ _jobs_lock = threading.RLock()
 ALREADY_RUNNING_MSG = "An upscale job is already running for this session"
 _ACTIVE_STATES = ("running", "cancelling")
 _VALID_MODES = ("hires_only", "model_only", "model_then_hires", "seedvr2", "florence2_hires")
+_HIRES_MODES = ("hires_only", "model_then_hires", "florence2_hires")   # modes with a HiRes sampling pass
 
 
 class UpscaleCancelled(Exception):
@@ -209,7 +210,128 @@ def _validate_upscale(cfg):
         err("", "pipelines", "Turn on at least one pipeline that has an active step")
     if cfg.get("hires_prompt_adjust") and not str(cfg.get("hires_prompt_text") or "").strip():
         warn("", "hires_prompt_text", "Prompt adjustment is on but the HiRes prompt is empty")
+
+    # HiRes model override (job level). Missing / not a dict = disabled (old presets), never an error.
+    hm = cfg.get("hires_model")
+    if isinstance(hm, dict):
+        enabled = bool(hm.get("enabled"))
+        if enabled and not str(hm.get("model") or "").strip():
+            err("", "hires_model.model", "Choose a checkpoint for the HiRes model")
+        v = hm.get("cfg")
+        if v is not None and v != "":
+            n = _num(v)
+            if n is None or n < 0 or n > 100:
+                err("", "hires_model.cfg", "HiRes CFG must be a number from 0 to 100")
+        v = hm.get("clip_skip")
+        if v is not None and v != "":
+            n = _num(v)
+            if not _is_int(n) or n < -24 or n > 24:
+                err("", "hires_model.clip_skip", "HiRes clip skip must be a whole number from -24 to 24")
+        if not _lora_stack_ok(hm.get("lora")):
+            err("", "hires_model.lora", "LoRA stack must be name:model:clip entries joined with +")
+        if enabled and not _any_hires_step(cfg):
+            warn("", "hires_model.enabled", "HiRes model is set but no step runs a HiRes pass")
     return errors, warnings
+
+
+def _lora_stack_ok(stack):
+    """True for "", None, "None" or "name[:m[:c]] + name2..." with numeric strengths (twin of the JS rule)."""
+    if stack is None or stack == "":
+        return True
+    if not isinstance(stack, str):
+        return False
+    if stack.strip() in ("", "None"):
+        return True
+    for part in stack.split("+"):
+        segs = [s.strip() for s in part.strip().split(":")]
+        if not segs[0] or len(segs) > 3:
+            return False
+        if any(_num(s) is None for s in segs[1:]):
+            return False
+    return True
+
+
+def _any_hires_step(cfg):
+    """True when an ACTIVE step of an ACTIVE pipeline runs a HiRes pass."""
+    for pipe in cfg.get("pipelines") or []:
+        if not isinstance(pipe, dict) or pipe.get("active", True) is False:
+            continue
+        steps = pipe.get("steps")
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict) or step.get("active", True) is False:
+                continue
+            if (step.get("mode") or "hires_only") in _HIRES_MODES:
+                return True
+    return False
+
+
+# =============================================================================
+# HIRES MODEL OVERRIDE (pure helpers)
+# =============================================================================
+_HIRES_TAG_PREFIX = "upscale_hires_"
+
+
+def _hires_override(upscale_config):
+    """The normalized HiRes model override of an upscale_config, or None (disabled / missing / blank model).
+    -> {"model", "vae" ("" = session default), "lora" ("None" = none), "sampler", "scheduler" ("" = keep the
+    image's), "cfg" (float | None), "clip_skip" (int | None)}."""
+    hm = upscale_config.get("hires_model") if isinstance(upscale_config, dict) else None
+    if not isinstance(hm, dict) or not hm.get("enabled"):
+        return None
+    model = str(hm.get("model") or "").strip()
+    if not model:
+        return None
+    vae = str(hm.get("vae") or "").strip()
+    if vae in ("Default", "None"):
+        vae = ""
+    lora = " + ".join(p.strip() for p in str(hm.get("lora") or "").split("+") if p.strip()) or "None"
+    cfg_v = _num(hm.get("cfg"))
+    cs = _num(hm.get("clip_skip"))
+    return {
+        "model": model, "vae": vae, "lora": lora,
+        "sampler": str(hm.get("sampler") or "").strip(),
+        "scheduler": str(hm.get("scheduler") or "").strip(),
+        "cfg": cfg_v,
+        "clip_skip": int(cs) if _is_int(cs) else None,
+    }
+
+
+def _effective_item(item, override):
+    """A copy of the manifest item with sampler / scheduler / cfg / clip_skip replaced where the override
+    sets them. The seed (and everything else) stays the image's own."""
+    eff = dict(item)
+    if not override:
+        return eff
+    for key in ("sampler", "scheduler"):
+        if override.get(key):
+            eff[key] = override[key]
+    if override.get("cfg") is not None:
+        eff["cfg"] = override["cfg"]
+    if override.get("clip_skip") is not None:
+        eff["clip_skip"] = override["clip_skip"]
+    return eff
+
+
+def _tag_hires_output(meta, override):
+    """Stamp the upscale_hires_* keys on an output entry (in place; returns meta). Stale tags inherited from
+    the source are dropped first, so with no override this just cleans."""
+    for k in [k for k in meta if isinstance(k, str) and k.startswith(_HIRES_TAG_PREFIX)]:
+        del meta[k]
+    if not override:
+        return meta
+    meta["upscale_hires_model"] = override["model"]
+    if override.get("lora") and override["lora"] != "None":
+        meta["upscale_hires_lora"] = override["lora"]
+    if override.get("vae"):
+        meta["upscale_hires_vae"] = override["vae"]
+    for key in ("sampler", "scheduler"):
+        if override.get(key):
+            meta["upscale_hires_" + key] = override[key]
+    if override.get("cfg") is not None:
+        meta["upscale_hires_cfg"] = override["cfg"]
+    if override.get("clip_skip") is not None:
+        meta["upscale_hires_clip_skip"] = override["clip_skip"]
+    return meta
 
 
 def validate_upscale_config(cfg):
@@ -482,21 +604,52 @@ def _run_upscale_thread(job, target_items, upscale_config, meta, manifest_data, 
         # ...) and crashes with the cryptic "'NoneType' object has no attribute
         # 'lower'". Common cause: manifest copied from another machine where the
         # checkpoint isn't installed; or manifest entry has model=None.
-        try:
-            import folder_paths as _fp_check
-            ckpt_path_check = _fp_check.get_full_path("checkpoints", model_name) if model_name else None
-        except Exception:
-            ckpt_path_check = None
-        if not model_name or ckpt_path_check is None:
+        # HiRes model override: sample every HiRes pass through another checkpoint (+ LoRA stack)
+        override = _hires_override(upscale_config)
+
+        def _fail(msg):
             job["status"] = "error"
-            job["error"] = (
+            job["error"] = msg
+            job["finished_at"] = time.time()
+            print(f"[DashboardUpscale] ❌ {msg}")
+
+        def _exists(folder, name):
+            try:
+                import folder_paths as _fp_check
+                return _fp_check.get_full_path(folder, name) is not None
+            except Exception:
+                return False
+
+        lora_defs = []
+        if override:
+            model_name = override["model"]
+            if not _exists("checkpoints", model_name):
+                _fail(f"HiRes model checkpoint '{model_name}' not found in ComfyUI/models/checkpoints/. "
+                      f"Pick an installed checkpoint, or turn the HiRes model override off.")
+                return
+            if override["vae"]:
+                vae_name = override["vae"]
+                if not _exists("vae", vae_name):
+                    _fail(f"HiRes model VAE '{vae_name}' not found in ComfyUI/models/vae/.")
+                    return
+            if override["lora"] != "None":
+                from .config_utils import parse_lora_definition
+                try:
+                    lora_defs = parse_lora_definition(override["lora"])
+                except (ValueError, TypeError) as e:
+                    _fail(f"HiRes model LoRA stack '{override['lora']}' could not be read: {e}")
+                    return
+                for _ln, _lm, _lc in lora_defs:
+                    if not _exists("loras", _ln):
+                        _fail(f"HiRes model LoRA '{_ln}' not found in ComfyUI/models/loras/.")
+                        return
+        elif not model_name or not _exists("checkpoints", model_name):
+            _fail(
                 f"Checkpoint '{model_name or '(empty)'}' not found in "
                 f"ComfyUI/models/checkpoints/. The session manifest references it but "
                 f"the file is not installed on this machine. Copy the .safetensors "
                 f"file over, or regenerate the images on this machine first."
             )
-            job["finished_at"] = time.time()
-            print(f"[DashboardUpscale] ❌ {job['error']}")
             return
 
         # VRAM hygiene before load_checkpoint: the previous workflow's model handles
@@ -507,12 +660,24 @@ def _run_upscale_thread(job, target_items, upscale_config, meta, manifest_data, 
         # session + Florence2 = OOM during beam search).
         _clean_vram()
 
+        if override:
+            print(f"[DashboardUpscale] HiRes model override: {model_name}")
         print(f"[DashboardUpscale] \U0001f504 Loading model: {model_name}")
         loaded_model, loaded_clip, loaded_vae = load_checkpoint(
             target_model_name=model_name,
             ckpt_name=model_name,  # Same as target since we're loading directly
             use_remote_vae=False,
         )
+
+        if override and lora_defs:
+            from .lora_utils import load_loras_to_model, LoRAFileNotFoundError
+            print(f"[DashboardUpscale] HiRes model override LoRAs: {override['lora']}")
+            try:
+                loaded_model, loaded_clip, _incompatible = load_loras_to_model(loaded_model, loaded_clip, lora_defs)
+            except LoRAFileNotFoundError as e:
+                _fail(f"HiRes model LoRA '{getattr(e, 'lora_name', '') or override['lora']}' not found in "
+                      f"ComfyUI/models/loras/.")
+                return
 
         if vae_name and vae_name != "None" and vae_name != "Default":
             print(f"[DashboardUpscale] \U0001f504 Loading VAE: {vae_name}")
@@ -536,6 +701,7 @@ def _run_upscale_thread(job, target_items, upscale_config, meta, manifest_data, 
             "job": job, "upscale_config": upscale_config, "meta": meta, "manifest_data": manifest_data,
             "images_dir": images_dir, "session_name": session_name, "fmt": _fmt, "ext": _ext,
             "vae": loaded_vae, "model": cancellable, "clip": loaded_clip,
+            "hires_override": override, "effective_model_name": model_name,
             "conditioning_cache": {"positive": {}, "negative": {}},
             "pack": bool((meta.get("session_settings") or {}).get("pack_nodes_metadata")),
         }
@@ -629,6 +795,10 @@ def _upscale_one_item(ctx, item, produced):
     patched_clip = ctx["clip"]
     conditioning_cache = ctx["conditioning_cache"]
     pipelines = upscale_config.get("pipelines", [])
+    override = ctx.get("hires_override")
+    # The item as the HiRes passes should see it: the override's sampler / scheduler / cfg / clip_skip
+    # replace the image's own, the seed stays. `item` itself stays the SOURCE (output entries copy it).
+    eff_item = _effective_item(item, override)
 
     # Never inherit the source's metrics; recompute them only when the source had
     # them. This thread must not read generation-run state, so the spec is explicit.
@@ -662,7 +832,7 @@ def _upscale_one_item(ctx, item, produced):
     # Get conditioning
     pos_prompt = item.get("positive", meta.get("positive", ""))
     neg_prompt = item.get("negative", meta.get("negative", ""))
-    clip_skip = item.get("clip_skip", 0)
+    clip_skip = eff_item.get("clip_skip", 0)
 
     # One encoder load for the pair (ComfyUI re-prepares the TE on every encode otherwise)
     final_positive, final_negative = encode_pair_cached(
@@ -746,6 +916,7 @@ def _upscale_one_item(ctx, item, produced):
                         if k not in ("id", "gen_index", "file", "filename", "upscaled", "width", "height", "duration",
                                      "upscale_source", "upscale_pipeline", "upscale_mode",
                                      "upscale_ratio", "upscale_denoise", "upscale_model", "metrics")
+                        and not str(k).startswith(_HIRES_TAG_PREFIX)
                     }
                     upscaled_meta.update({
                         "id": upscale_id,
@@ -808,9 +979,18 @@ def _upscale_one_item(ctx, item, produced):
                     job["_florence2_ckpt_cache"] = {}
 
                 _check_cancel(job)
+                if override:
+                    # The override checkpoint + LoRA stack are ALREADY applied to the handles passed below, so the
+                    # step's item must name that model (same-model short-circuit -> no second load) and carry NO
+                    # LoRA of its own (the source's stack would be stacked on top of the override's).
+                    f2_item = {**eff_item, "model": override["model"], "lora": "None", "lora_expanded": "None"}
+                    f2_session_model = override["model"]
+                else:
+                    f2_item = item
+                    f2_session_model = meta.get("model", "")
                 step_result = run_florence2_step(
                     source_image=src_tensor,
-                    item=item,
+                    item=f2_item,
                     step_config=f2_config,
                     fallback_handles=(patched_model, patched_clip, loaded_vae),
                     ckpt_cache=job["_florence2_ckpt_cache"],
@@ -820,7 +1000,7 @@ def _upscale_one_item(ctx, item, produced):
                     clip_skip=clip_skip,
                     # Pass the session's already-loaded model name so Florence2 can
                     # short-circuit duplicate loads when item.model matches it.
-                    session_model_name=meta.get("model", ""),
+                    session_model_name=f2_session_model,
                     # Sampling inside the step checks the job's cancel event between steps
                     model_wrap=lambda m: _cancellable_model(m, job["cancel"]),
                 )
@@ -858,6 +1038,11 @@ def _upscale_one_item(ctx, item, produced):
                         hires_denoise=f2_config["hires_denoise"],
                         base_dims=base_dims_of(item),
                     )
+                    # build_florence2_manifest_entry copies the source item: drop its stale hires tags, then tag.
+                    # Florence2 samples with the step's own sampler / scheduler / cfg, so only the settings it
+                    # really used (model, LoRA, VAE, clip skip) are recorded.
+                    _tag_hires_output(entry, {**override, "sampler": "", "scheduler": "", "cfg": None}
+                                      if override else None)
                     _save_and_stamp(result_pil, _up_path, _fmt, entry, pack)
                     image_metrics.finalize(entry, result_pil, spec=item_metrics_spec)
                     manifest_data["items"].insert(0, entry)
@@ -905,7 +1090,7 @@ def _upscale_one_item(ctx, item, produced):
                 up_positive = hires_positive_cond if (show_hires and hires_prompt_active) else final_positive
                 upscale_result, upscale_duration = upscale_image(
                     pipe_latent, loaded_vae, patched_model, single_config,
-                    item, up_positive, final_negative, pipe_w_current, pipe_h_current
+                    eff_item, up_positive, final_negative, pipe_w_current, pipe_h_current
                 )
 
                 is_last_step = step_idx == len(expanded_steps) - 1
@@ -945,6 +1130,7 @@ def _upscale_one_item(ctx, item, produced):
                     if k not in ("id", "gen_index", "file", "filename", "upscaled", "width", "height", "duration",
                                  "upscale_source", "upscale_pipeline", "upscale_mode",
                                  "upscale_ratio", "upscale_denoise", "upscale_model", "metrics")
+                    and not str(k).startswith(_HIRES_TAG_PREFIX)
                 }
                 # gen_index: place upscaled images at the end (newest) since they were just created
                 # Use current manifest length so each new upscale gets the next sequential position
@@ -971,6 +1157,8 @@ def _upscale_one_item(ctx, item, produced):
                 if hires_prompt_active:
                     upscaled_meta["hires_prompt_behavior"] = hires_prompt_behavior_rt
                     upscaled_meta["hires_prompt_text"] = hires_prompt_text_rt
+                if show_hires:      # a model_only step never samples, so it never used the override
+                    _tag_hires_output(upscaled_meta, override)
 
                 _save_and_stamp(out_pil, _up_path, _fmt, upscaled_meta, pack)
                 image_metrics.finalize(upscaled_meta, up_metrics_img, up_metrics_sink, spec=item_metrics_spec)

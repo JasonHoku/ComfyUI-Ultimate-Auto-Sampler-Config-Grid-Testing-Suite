@@ -23,7 +23,7 @@ from .run_api import (
     build_run_prompt, resolve_saved_config, saved_config_to_configs_obj, summarize_history, find_in_queue, bundle_response,
     read_session_manifest,
 )
-from .config_utils import session_prompt_sources
+from .config_utils import session_prompt_sources, session_render_settings
 from .workflow_sweep_collect import USCGSweepCollect, USCGSweepCollectVideo
 import sys
 
@@ -284,6 +284,38 @@ async def get_session_prompts(request):
         return resp
     except Exception as e:
         print(f"[ConfigBuilder] Error reading session prompts: {e}")
+        return web.json_response({"error": str(e)}, status=500)
+
+
+@server.PromptServer.instance.routes.get("/config_tester/session_render_settings")
+async def get_session_render_settings(request):
+    """
+    The distinct render setups (model, LoRA stack, VAE, sampler, scheduler, steps, cfg, clip skip) a previous
+    run really used, for the Dashboard Upscale "HiRes model: From a previous run" picker.
+    ?session=<name> (a session NAME, never a path). Answers config_utils.session_render_settings(manifest)
+    plus "session". Read-only; retries a torn manifest read like /config_tester/manifest.
+    """
+    try:
+        raw = request.query.get("session", "")
+        base = _get_benchmarks_base()
+
+        def _read():
+            status, payload = read_session_manifest(base, raw)
+            return status, (session_render_settings(payload) if status == 200 else payload)
+
+        for attempt in range(4):
+            status, result = await asyncio.to_thread(_read)
+            if status != 503 or attempt == 3:
+                break
+            await asyncio.sleep(0.05)
+        if status != 200:
+            return web.json_response(result, status=status)
+        result["session"] = sanitize_session_name_strict(raw)
+        resp = web.json_response(result)
+        resp.enable_compression()
+        return resp
+    except Exception as e:
+        print(f"[DashboardUpscale] Error reading session render settings: {e}")
         return web.json_response({"error": str(e)}, status=500)
 
 

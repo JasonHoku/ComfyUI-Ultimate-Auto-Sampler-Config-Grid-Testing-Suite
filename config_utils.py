@@ -273,6 +273,102 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
     return {"item_count": item_count, "favorite_count": favorite_count, "sources": sources}
 
 
+SESSION_RENDER_SETUPS_MAX = 200  # setups listed by the Dashboard Upscale "HiRes model: From a previous run" picker
+
+
+def _cast_number(value, kind):
+    """float/int when the value parses (never for bool), else the value untouched."""
+    if isinstance(value, bool) or value is None:
+        return value
+    try:
+        return float(value) if kind is float else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return value
+
+
+def session_render_settings(manifest, max_setups=SESSION_RENDER_SETUPS_MAX):
+    """The distinct render setups a previous run really used, for the Dashboard Upscale "HiRes model" picker.
+
+    Takes a session manifest and returns {"item_count", "favorite_count", "setups": [...], "truncated", "total"}.
+    Built from the ITEMS only; items that are not dicts, have no model, are `upscaled` or are `preview`
+    are skipped. A setup is the group of images sharing (model, LoRA stack, VAE, sampler, scheduler, steps,
+    cfg, clip_skip, model_type):
+        {"id": "s1", "model", "model_type", "lora" ("None" or the expanded stack), "vae" ("Default" or a file),
+         "sampler", "scheduler", "steps", "cfg", "clip_skip", "text_encoders", "clip_type",
+         "images", "favorites", "example_file"}
+    example_file is the `file` of the group's first favorited image, else of its first image, "first" meaning
+    oldest (manifests are newest first). text_encoders / clip_type come from the group's first image. Sorted by
+    favorites, then images (both descending), then first seen; cut to max_setups ("truncated", "total" = all).
+    Never raises on garbage (bare-list manifests, non-dict meta, missing keys).
+    """
+    if isinstance(manifest, list):  # very old manifests are a bare list of items
+        manifest = {"items": manifest}
+    if not isinstance(manifest, dict):
+        manifest = {}
+    items = manifest.get("items") if isinstance(manifest.get("items"), list) else []
+    try:
+        max_setups = max(1, int(max_setups))
+    except (TypeError, ValueError):
+        max_setups = SESSION_RENDER_SETUPS_MAX
+
+    item_count = 0
+    favorite_count = 0
+    groups = {}  # key -> setup (insertion order = first seen, oldest first)
+    for item in reversed(items):  # manifests are newest first
+        if not isinstance(item, dict):
+            continue
+        item_count += 1
+        favorited = bool(item.get("favorited"))
+        favorite_count += favorited
+        if item.get("upscaled") or item.get("preview"):
+            continue
+        model = item.get("model")
+        if not isinstance(model, str) or not model.strip():
+            continue
+        lora = item.get("lora_expanded") or item.get("lora") or "None"
+        lora = lora if isinstance(lora, str) else str(lora)
+        vae = item.get("vae") or "Default"
+        steps = _cast_number(item.get("steps"), int)
+        cfg = _cast_number(item.get("cfg"), float)
+        clip_skip = _cast_number(item.get("clip_skip"), int)
+        model_type = item.get("model_type") or "checkpoint"
+        try:
+            key = json.dumps([model, lora, vae, item.get("sampler"), item.get("scheduler"), steps, cfg, clip_skip,
+                              model_type], default=str)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        setup = groups.get(key)
+        if setup is None:
+            encoders = item.get("text_encoders")
+            setup = groups[key] = {
+                "id": "", "model": model, "model_type": model_type, "lora": lora, "vae": vae,
+                "sampler": item.get("sampler"), "scheduler": item.get("scheduler"),
+                "steps": steps, "cfg": cfg, "clip_skip": clip_skip,
+                "text_encoders": list(encoders) if isinstance(encoders, (list, tuple)) else [],
+                "clip_type": item.get("clip_type") if isinstance(item.get("clip_type"), str) else "",
+                "images": 0, "favorites": 0, "example_file": None, "_order": len(groups),
+            }
+        setup["images"] += 1
+        setup["favorites"] += favorited
+        file = item.get("file")
+        if isinstance(file, str) and file:
+            if setup["example_file"] is None:
+                setup["example_file"] = file
+            if favorited and not setup.get("_fav_example"):
+                setup["example_file"] = file
+                setup["_fav_example"] = True
+
+    ordered = sorted(groups.values(), key=lambda s: (-s["favorites"], -s["images"], s["_order"]))
+    total = len(ordered)
+    setups = ordered[:max_setups]
+    for number, setup in enumerate(setups, 1):
+        setup["id"] = f"s{number}"
+        setup.pop("_order", None)
+        setup.pop("_fav_example", None)
+    return {"item_count": item_count, "favorite_count": favorite_count, "setups": setups,
+            "truncated": total > len(setups), "total": total}
+
+
 def normalize_str(s):
     """Normalize string paths by replacing backslashes with forward slashes"""
     if isinstance(s, str):

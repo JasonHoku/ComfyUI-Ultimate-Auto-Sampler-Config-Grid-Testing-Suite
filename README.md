@@ -1602,6 +1602,7 @@ Bot pattern: `POST /run`, post `dashboard_url` to the channel, poll `run_status`
 | Method | Route | Purpose |
 |---|---|---|
 | POST | `/configbuilder/preview` | Body `{state}` (the Builder state); returns `{configs_json}` from the same function the node uses (what the JSON Preview panel shows) |
+| GET | `/config_tester/session_render_settings` | `?session=<name>`; the distinct render setups (model, LoRA stack, VAE, sampler, scheduler, steps, cfg, clip skip) a previous run used, with image and favorite counts. Used by the Upscale modal's HiRes model **From a previous run…** picker |
 | GET | `/configbuilder/session_prompts` | `?session=<name>`; the prompt sets a previous run recorded (from its configs and its images, with per-prompt image and favorite counts). Used by the Builder's **Load prompts…** picker |
 | GET | `/config_tester/dashboard` | The Dashboard as a standalone page, optional `?session=` |
 | GET | `/config_tester/dashboard_bundle_js` | The dashboard's JavaScript bundle (`?v=<hash>`, cached immutable, gzip) |
