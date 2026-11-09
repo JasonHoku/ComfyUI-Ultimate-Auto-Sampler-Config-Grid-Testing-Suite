@@ -62,6 +62,15 @@ def test_valid_override_has_no_errors_or_warnings():
     assert errs == [] and warns == []
 
 
+def test_switched_off_values_are_ignored():
+    """A stray value in an old preset must not block a run whose HiRes model section is hidden."""
+    errs, warns, _, _ = _fields(_cfg(_hm(enabled=False, model="", cfg="abc", clip_skip=99, lora="a:1:1:1"),
+                                     steps=[{"mode": "model_only", "upscale_models": ["4x.pth"]}]))
+    assert errs == [] and warns == []
+    errs, _, _, _ = _fields(_cfg(_hm(enabled=True, model="m", cfg="abc", clip_skip=99, lora="a:1:1:1")))
+    assert errs == ["hires_model.cfg", "hires_model.clip_skip", "hires_model.lora"]
+
+
 @pytest.mark.parametrize("value,ok", [(None, True), ("", True), (0, True), (100, True), ("7.5", True),
                                       (-1, False), (100.5, False), ("abc", False), (True, False), ([], False)])
 def test_cfg_rule(value, ok):

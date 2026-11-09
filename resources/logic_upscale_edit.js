@@ -282,20 +282,20 @@ function validateUpscaleConfig(cfg, opts) {
         });
     });
     if (!anyActive) err('', 'pipelines', 'Turn on at least one pipeline that has an active step');
-    // HiRes model override (twin of upscale_runner): rules apply to the values even while switched off,
-    // except "model required" and the no-HiRes-step warning, which only matter when it is on.
+    // HiRes model override (twin of upscale_runner._validate_upscale). Switched off, its values do not
+    // matter: a stray number in an old preset must not block a run whose section is hidden.
     var hm = c.hires_model;
-    if (hm.enabled && !String(hm.model || '').trim()) err('', 'hires_model.model', 'Choose a checkpoint for the HiRes model');
-    if (hm.cfg !== null) {
-        var hc = _upNum(hm.cfg);
-        if (hc === null || hc < 0 || hc > 100) err('', 'hires_model.cfg', 'HiRes CFG must be a number from 0 to 100');
-    }
-    if (hm.clip_skip !== null) {
-        var hk = _upNum(hm.clip_skip);
-        if (hk === null || !_upIsInt(hk) || hk < -24 || hk > 24) err('', 'hires_model.clip_skip', 'HiRes clip skip must be a whole number from -24 to 24');
-    }
-    if (!_validLoraStack(hm.lora)) err('', 'hires_model.lora', 'LoRA stack must be name:model:clip entries joined with +');
     if (hm.enabled) {
+        if (!String(hm.model || '').trim()) err('', 'hires_model.model', 'Choose a checkpoint for the HiRes model');
+        if (hm.cfg !== null) {
+            var hc = _upNum(hm.cfg);
+            if (hc === null || hc < 0 || hc > 100) err('', 'hires_model.cfg', 'HiRes CFG must be a number from 0 to 100');
+        }
+        if (hm.clip_skip !== null) {
+            var hk = _upNum(hm.clip_skip);
+            if (hk === null || !_upIsInt(hk) || hk < -24 || hk > 24) err('', 'hires_model.clip_skip', 'HiRes clip skip must be a whole number from -24 to 24');
+        }
+        if (!_validLoraStack(hm.lora)) err('', 'hires_model.lora', 'LoRA stack must be name:model:clip entries joined with +');
         var anyHires = c.pipelines.some(function(pipe) {
             return pipe.active !== false && pipe.steps.some(function(s) {
                 return s.active !== false && _HIRES_MODES.indexOf(s.mode) >= 0;

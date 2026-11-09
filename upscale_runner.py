@@ -212,10 +212,12 @@ def _validate_upscale(cfg):
         warn("", "hires_prompt_text", "Prompt adjustment is on but the HiRes prompt is empty")
 
     # HiRes model override (job level). Missing / not a dict = disabled (old presets), never an error.
+    # Switched off, its values do not matter: a stray number in an old preset must not block a run whose
+    # HiRes model section is hidden.
     hm = cfg.get("hires_model")
-    if isinstance(hm, dict):
-        enabled = bool(hm.get("enabled"))
-        if enabled and not str(hm.get("model") or "").strip():
+    if isinstance(hm, dict) and bool(hm.get("enabled")):
+        enabled = True
+        if not str(hm.get("model") or "").strip():
             err("", "hires_model.model", "Choose a checkpoint for the HiRes model")
         v = hm.get("cfg")
         if v is not None and v != "":
@@ -886,11 +888,14 @@ def _upscale_one_item(ctx, item, produced):
             for _ in range(repeat):
                 expanded_steps.append(step)
 
+        pipeline_used_hires = False   # any HiRes pass so far in this pipeline sampled with the override
+
         for step_idx, ucfg in enumerate(expanded_steps):
             _check_cancel(job)
             mode = ucfg.get("mode", "hires_only")
             show_hires = mode in ("hires_only", "model_then_hires")
             show_model = mode in ("model_only", "model_then_hires")
+            pipeline_used_hires = pipeline_used_hires or mode in _HIRES_MODES
             step_label = f"{pipeline_name} · step {step_idx + 1}/{len(expanded_steps)}"
             job["current_step"] = step_label
 
@@ -1157,7 +1162,9 @@ def _upscale_one_item(ctx, item, produced):
                 if hires_prompt_active:
                     upscaled_meta["hires_prompt_behavior"] = hires_prompt_behavior_rt
                     upscaled_meta["hires_prompt_text"] = hires_prompt_text_rt
-                if show_hires:      # a model_only step never samples, so it never used the override
+                # a pipeline of model_only steps never samples, so it never used the override; one HiRes pass
+                # anywhere in the chain did, even when a model-only step came after it
+                if pipeline_used_hires:
                     _tag_hires_output(upscaled_meta, override)
 
                 _save_and_stamp(out_pil, _up_path, _fmt, upscaled_meta, pack)

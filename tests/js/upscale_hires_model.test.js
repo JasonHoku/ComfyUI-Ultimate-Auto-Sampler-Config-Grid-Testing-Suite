@@ -47,6 +47,14 @@ test('validate: a legacy config without hires_model is fine and silent', () => {
     assert.strictEqual(E.validateUpscaleConfig({ pipelines: [{ steps: [{}] }], hires_model: 'garbage' }).ok, true);
 });
 
+test('validate: switched off, stray values are ignored; on, they are all flagged', () => {
+    const off = E.validateUpscaleConfig(cfgWith({ enabled: false, model: '', cfg: 'abc', clip_skip: 99, lora: 'a:1:1:1' }, [{ mode: 'model_only', upscale_models: ['4x.pth'] }]));
+    assert.strictEqual(off.ok, true);
+    assert.deepStrictEqual(off.warnings.filter(w => w.field.indexOf('hires_model') === 0), []);
+    const on = E.validateUpscaleConfig(cfgWith({ enabled: true, model: 'm', cfg: 'abc', clip_skip: 99, lora: 'a:1:1:1' }));
+    assert.deepStrictEqual(fields(on), ['hires_model.cfg', 'hires_model.clip_skip', 'hires_model.lora']);
+});
+
 test('validate: cfg must be 0..100 or blank', () => {
     const ok = [null, '', 0, 5.5, '7', 100];
     ok.forEach(v => assert.strictEqual(E.validateUpscaleConfig(cfgWith({ enabled: true, model: 'm', cfg: v })).ok, true, String(v)));

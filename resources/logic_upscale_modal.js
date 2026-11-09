@@ -21,6 +21,7 @@ var upscaleModalState = {
     modelLists: null,     // {checkpoints, vae, samplers, schedulers} from the same /configbuilder/model_lists answer
     loraNames: null,      // LoraLoader file names (fetched lazily the first time the HiRes model section is on)
     loraLoading: false,
+    hiresServerReady: null,  // does the running server know hires_model? (probed on every modal open)
 };
 
 // Step defaults, normalisation, validation, moveItem, configsEqual, presetFromConfig and
@@ -58,7 +59,8 @@ function openUpscaleModal(imageId) {
     Promise.all([
         fetchUpscalePresets(),
         fetchUpscaleModels(),
-        _reattachUpscaleJob()
+        _reattachUpscaleJob(),
+        _probeHiresServer()
     ]).then(function() {
         _syncLoadedPreset();
         renderUpscaleModal();
@@ -351,6 +353,18 @@ function _makeCheckbox(label, checked, onChange) {
 
 var _HM_INPUT_CSS = 'flex: 1; background: #1a1a1a; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 3px 6px; font-size: 11px;';
 
+// Does the running server know hires_model? After a node-pack update the page is new at once but the Python
+// routes only exist after a ComfyUI restart; an old server would ignore hires_model and upscale with the
+// session model. The new route answers 400 to an empty session name, a server without it answers 404.
+function _probeHiresServer() {
+    var st = upscaleModalState;
+    return fetch('/config_tester/session_render_settings?session=').then(function(r) {
+        st.hiresServerReady = r.status !== 404;
+    }).catch(function() {
+        st.hiresServerReady = true;     // the server itself is unreachable: the run will say so, do not hide the feature
+    });
+}
+
 // LoRA file names (GET /object_info/LoraLoader), fetched the first time the section is on; `done` re-fills the selects
 function _hmEnsureLoras(done) {
     var st = upscaleModalState;
@@ -415,6 +429,16 @@ function _renderHiresModelSection(config, callbacks, reRender) {
     var box = document.createElement('div');
     box.id = 'upscale-hires-model';
     box.style.cssText = 'margin-bottom: 8px; padding: 6px 8px; background: #1e1e1e; border-radius: 4px;';
+    if (st.hiresServerReady === false) {
+        // the server has not been restarted since the update: never let a run go out with hires_model on
+        hm.enabled = false;
+        var off = document.createElement('div');
+        off.id = 'upscale-hires-not-ready';
+        off.style.cssText = 'font-size: 11px; color: #d0a84a;';
+        off.textContent = 'HiRes model (a different checkpoint for the HiRes passes): restart ComfyUI to finish the update, the server part is not loaded yet.';
+        box.appendChild(off);
+        return box;
+    }
     var body = document.createElement('div');
     body.id = 'upscale-hires-model-body';
     body.style.cssText = 'margin-top: 4px; display: ' + (hm.enabled ? 'block' : 'none') + ';';
@@ -437,12 +461,27 @@ function _renderHiresModelSection(config, callbacks, reRender) {
             .concat(names.map(function(n) { return { value: n, label: n }; })), '');
     }
 
-    box.appendChild(_makeCheckbox('Run HiRes passes through a different model', hm.enabled, function(v) {
+    var headRow = document.createElement('div');
+    headRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;';
+    var enableRow = _makeCheckbox('Run HiRes passes through a different model', hm.enabled, function(v) {
         hm.enabled = v;
         body.style.display = v ? 'block' : 'none';
         if (v) _hmEnsureLoras(fillLoras);
         callbacks.onUpdate();
-    }));
+    });
+    enableRow.style.marginBottom = '0';
+    headRow.appendChild(enableRow);
+    // the picker is the quick way in: it fills the fields AND switches the override on
+    var pickBtn = _upmButton('upscale-hires-pick-btn', 'From a previous run…', _UPM_BTN + 'background: #333; color: #cc99ff; border: 1px solid #665599; margin: 0;', function() {
+        _openHiresPicker(function(h) {
+            config.hires_model = h;
+            callbacks.onUpdate();
+            reRender();
+        });
+    });
+    pickBtn.title = 'Copy the model, LoRAs and sampler settings of an earlier run (turns the HiRes model on)';
+    headRow.appendChild(pickBtn);
+    box.appendChild(headRow);
 
     body.appendChild(_makeSelect('Checkpoint:', _hmListOptions('-- choose a checkpoint --', lists.checkpoints, hm.model), hm.model, function(v) {
         hm.model = v; edited();
@@ -478,15 +517,6 @@ function _renderHiresModelSection(config, callbacks, reRender) {
     body.appendChild(_hmOptNumber('CFG:', hm.cfg, 0, 100, 0.5, "image's own", 'hires_model.cfg', function(v) { hm.cfg = v; edited(); }));
     body.appendChild(_hmOptNumber('Clip skip:', hm.clip_skip, -24, 24, 1, "image's own", 'hires_model.clip_skip', function(v) { hm.clip_skip = v; edited(); }));
 
-    var pickBtn = _upmButton('upscale-hires-pick-btn', 'From a previous run…', _UPM_BTN + 'background: #333; color: #cc99ff; border: 1px solid #665599;', function() {
-        _openHiresPicker(function(h) {
-            config.hires_model = h;
-            callbacks.onUpdate();
-            reRender();
-        });
-    });
-    pickBtn.title = 'Copy the model, LoRAs and sampler settings of an earlier run';
-    body.appendChild(pickBtn);
     showSource();
     body.appendChild(sourceLine);
     box.appendChild(body);
@@ -590,6 +620,7 @@ function _openHiresPicker(onPick) {
             if (!isCkpt) row.style.opacity = '0.55';
             var thumb = _hmEl('img', 'width: 48px; height: 48px; object-fit: cover; border-radius: 3px; background: #111; flex-shrink: 0;');
             thumb.alt = '';
+            thumb.loading = 'lazy';     // a run may list dozens of setups: only the rows on screen fetch their image
             if (s.example_file) thumb.src = s.example_file;
             row.appendChild(thumb);
             var info = _hmEl('div', 'flex: 1; min-width: 0;');

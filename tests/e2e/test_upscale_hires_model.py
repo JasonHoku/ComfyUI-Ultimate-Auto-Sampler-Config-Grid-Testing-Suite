@@ -63,6 +63,7 @@ class HiresMock(UpscaleMock):
         self.settings_requests = []     # session names asked for
         self.hold = {}                  # session name -> list of parked routes (answered by release())
         self.lora_requests = 0
+        self.server_ready = True        # False = a ComfyUI that was not restarted after the update (route missing)
         d.routes["/configbuilder/model_lists"] = lambda r, q, b, qs: self._json(r, {
             "upscale_models": ["4x.safetensors"], "checkpoints": [CKPT, CKPT2], "vae": [VAE],
             "samplers": ["euler", "euler_ancestral", "dpmpp_2m"], "schedulers": ["normal", "karras", "simple"]})
@@ -72,6 +73,10 @@ class HiresMock(UpscaleMock):
     def _settings(self, route, req, body, query):
         from urllib.parse import parse_qs
         name = (parse_qs(query).get("session") or [""])[0]
+        if not self.server_ready:
+            return route.fulfill(status=404, content_type="text/plain", body="404: Not Found")   # aiohttp's own 404
+        if name == "":
+            return self._json(route, {"error": "missing or invalid session"}, 400)             # the modal's readiness probe
         self.settings_requests.append(name)
         if name in self.hold:
             self.hold[name].append(route)
@@ -419,3 +424,25 @@ def test_phone_picker_fits_and_buttons_are_touchable(phone_dashboard):
     page.locator("#hp-setups .hp-setup").first.locator("[data-act=hp-use]").tap()
     expect(page.locator("#upscale-hires-picker")).to_have_count(0)
     assert json.loads(json.dumps(d.page.evaluate("upscaleModalState.currentConfig.hires_model.model"))) == CKPT
+
+
+def test_a_server_that_was_not_restarted_keeps_the_override_off(dashboard):
+    """Old Python would ignore hires_model and upscale with the session model: the section must not be usable."""
+    d = dashboard
+    m = HiresMock(d, presets=[])
+    m.server_ready = False
+    _fresh(d)
+    d.page.evaluate("localStorage.setItem('uscg_upscale_modal_cfg', JSON.stringify({config: %s, loadedPresetName: null}))" % json.dumps(
+        {"pipelines": [{"active": True, "name": "P", "steps": [{"mode": "hires_only"}]}],
+         "hires_model": {"enabled": True, "model": CKPT, "lora": "None"}}))
+    _open(d)
+    note = d.page.locator("#upscale-hires-not-ready")
+    expect(note).to_contain_text("restart ComfyUI")
+    assert d.page.locator("#upscale-hires-model input[type=checkbox]").count() == 0
+    assert d.page.locator("#upscale-hires-pick-btn").count() == 0
+    assert _hm(d)["enabled"] is False          # a stored config with it on is switched off, nothing else changes
+    assert _hm(d)["model"] == CKPT
+    d.page.locator("#upscale-start-btn").click()
+    expect(d.page.locator("#upscale-start-btn")).to_be_disabled()
+    assert m.start_bodies and m.start_bodies[-1]["upscale_config"]["hires_model"]["enabled"] is False
+
