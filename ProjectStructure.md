@@ -80,7 +80,7 @@ ComfyUI-Ultimate-Sampler-Grid/
 │       ├── conf-builder-utilities.js      # Model-list cache, iteration counting, LoRA string helpers (866 lines)
 │       ├── conf-builder-distribution.js   # Distribution settings UI (workers, toggles) (620 lines)
 │       ├── conf-builder-workflow-sweep.js # Workflow Sweep UI (load API workflow, axes, dry run, start/pause/cancel, image/video output picker) (806 lines)
-│       ├── conf-builder-load-prompts.js   # "Load prompts" picker of the Global Prompts section: prompts only, from a previous run (589 lines)
+│       ├── conf-builder-load-prompts.js   # "Load prompts" picker of the Global Prompts section: prompts only, from a previous run (614 lines)
 │       └── conf-builder-readme.md         # Notes on the Builder module split (134 lines)
 │
 ├── resources/                   # [The Dashboard SPA Core] (listed in html_generator.js_files order)
@@ -219,7 +219,7 @@ All routes registered via `PromptServer.instance.routes`. One row per route this
 | GET | `/configbuilder/list_configs` | `__init__.py` | none | List saved config preset filenames (JSON array) |
 | POST | `/configbuilder/save_config` | `__init__.py` | `{name, data}` | Save a config preset |
 | POST | `/configbuilder/load_config` | `__init__.py` | `{name}` | Load a config preset |
-| GET | `/configbuilder/session_prompts` | `__init__.py` | `?session=<name>` (a session name, never a path) | The prompt sets a previous run recorded, for the Builder's "Load prompts" picker: `{session, item_count, favorite_count, sources: [{id, kind, positive_groups, negative, prompts: [{text, images, favorites}], total, truncated}]}` with kind `global` / `custom` (from `meta.configs_json`), `node` (Generator inputs) or `images` (distinct prompts on the items). Built by `config_utils.session_prompt_sources`; 400 / 404 like `/config_tester/manifest` |
+| GET | `/configbuilder/session_prompts` | `__init__.py` | `?session=<name>` (a session name, never a path) | The prompt sets a previous run recorded, for the Builder's "Load prompts" picker: `{session, item_count, favorite_count, sources: [{id, kind, positive_groups, negative, prompts: [{text, images, favorites}], total, truncated}]}` with kind `global` / `custom` (from `meta.configs_json`), `node` (Generator inputs) or `images` (distinct prompts on the items; `positive_groups` null, plus `negative_variants` and `final_prompts`). Read and extracted in a worker thread. Built by `config_utils.session_prompt_sources`; 400 / 404 like `/config_tester/manifest` |
 | GET | `/configbuilder/custom_resolutions` | `__init__.py` | none | Get custom resolution presets |
 | POST | `/configbuilder/custom_resolutions` | `__init__.py` | JSON body, stored as sent | Save custom resolution presets |
 | GET | `/configbuilder/upscale_presets` | `__init__.py` | none | Upscale pipeline presets (`{"presets": []}` when none), shared by Builder and Dashboard |
@@ -451,7 +451,7 @@ The distribution code (job queue, worker thread, `/uscg-distribution/*` routes, 
   * `renderDistributionSection()`, `renderDistributionSettingsSection()`
   * Worker URL management, connection testing, status indicators
 
-* **`conf-builder-load-prompts.js`** (589 lines)
+* **`conf-builder-load-prompts.js`** (614 lines)
   * `openLoadPromptsModal(node)`: the "Load prompts" button of the Global Prompts section. Lists runs (`/config_tester/list_sessions`), reads one run's prompt sets (`/configbuilder/session_prompts`) and writes ONLY `state.global_positive_groups` / `state.global_negative`, then `saveState()` + `renderUI()`
   * Pure helpers with node tests (`tests/js/load-prompts.test.js`): `buildLoadedGroups()` (Replace with everything ticked keeps the run's group structure; a partial selection or Add gives one flat group), `describeSource()`, `matchesFilter()`
   * The extraction is Python's (`config_utils.session_prompt_sources`, which shares `expand_prompt_structure` with the Generator): do not parse manifests for prompts in JS

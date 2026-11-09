@@ -264,14 +264,20 @@ async def get_session_prompts(request):
     """
     try:
         raw = request.query.get("session", "")
+        base = _get_benchmarks_base()
+
+        def _read():
+            status, payload = read_session_manifest(base, raw)
+            return status, (session_prompt_sources(payload) if status == 200 else payload)
+
         for attempt in range(4):
-            status, payload = read_session_manifest(_get_benchmarks_base(), raw)
+            # in a worker thread: a manifest of thousands of images is tens of MB of JSON to parse
+            status, result = await asyncio.to_thread(_read)
             if status != 503 or attempt == 3:
                 break
             await asyncio.sleep(0.05)
         if status != 200:
-            return web.json_response(payload, status=status)
-        result = session_prompt_sources(payload)
+            return web.json_response(result, status=status)
         result["session"] = sanitize_session_name_strict(raw)
         resp = web.json_response(result)
         resp.enable_compression()

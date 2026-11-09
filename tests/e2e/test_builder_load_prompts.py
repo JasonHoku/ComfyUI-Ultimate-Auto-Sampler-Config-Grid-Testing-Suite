@@ -106,6 +106,9 @@ class Harness:
         self.pageerrors = []
         self.fail_list = False
         self.prompt_requests = []
+        self.max_prompts = None      # per-source cap handed to session_prompt_sources (default: the real one)
+        self.hold = None             # session whose answer is kept back until release()
+        self.held = []
 
     def handle(self, route):
         req = route.request
@@ -128,10 +131,20 @@ class Harness:
             self.prompt_requests.append(raw)
             status, payload = run_api.read_session_manifest(self.base, raw)
             if status == 200:
-                payload = session_prompt_sources(payload)
+                kw = {"max_prompts": self.max_prompts} if self.max_prompts else {}
+                payload = session_prompt_sources(payload, **kw)
                 payload["session"] = raw
-            return route.fulfill(status=status, content_type="application/json", body=json.dumps(payload))
+            answer = dict(status=status, content_type="application/json", body=json.dumps(payload))
+            if raw == self.hold:
+                self.held.append((route, answer))    # a slow server: answered later by release()
+                return None
+            return route.fulfill(**answer)
         return route.fulfill(status=404, body="")
+
+    def release(self):
+        for route, answer in self.held:
+            route.fulfill(**answer)
+        self.held = []
 
     def sessions(self):
         """What GET /config_tester/list_sessions answers: newest first, with the image count."""
@@ -270,6 +283,17 @@ def test_other_sources_of_the_same_run(lp):
     lp.sources().nth(2).click()
     # the images source lists what was actually generated, oldest first
     assert lp.row_texts() == ["a cat, at sea", "a cat, in space", "a dog, at sea", "custom one"]
+    expect(lp.page.locator("[data-cb-lp=final-hint]")).to_have_count(0)   # configured prompts are on record
+    # a selection belongs to its source: switching away and back starts from "everything" again
+    lp.rows().nth(0).locator("input").uncheck()
+    lp.page.get_by_label("Filter prompts").fill("cat")
+    expect(lp.page.locator("[data-cb-lp=selected-count]")).to_have_text("3 of 4 selected")
+    lp.sources().nth(0).click()
+    expect(lp.page.locator("[data-cb-lp=selected-count]")).to_have_text("4 of 4 selected")
+    lp.sources().nth(2).click()
+    expect(lp.page.locator("[data-cb-lp=selected-count]")).to_have_text("4 of 4 selected")
+    assert lp.page.get_by_label("Filter prompts").input_value() == ""
+    expect(lp.rows()).to_have_count(4)
     lp.sources().nth(1).click()
     lp.load()
     st = lp.state()
@@ -398,3 +422,93 @@ def test_typing_in_the_picker_does_not_reach_page_shortcuts(lp):
     assert lp.page.evaluate("window.__keys") == []          # Escape closed the picker and went no further
     lp.page.keyboard.press("Delete")
     assert lp.page.evaluate("window.__keys") == ["Delete"]  # listeners are released once it is closed
+
+
+def test_a_slow_answer_for_an_earlier_click_never_replaces_the_run_on_screen(lp):
+    lp.hold = "big-run"
+    lp.open()
+    lp.pick("big-run")
+    expect(lp.page.locator("[data-cb-lp=detail]")).to_contain_text("Reading the prompts of")
+    expect(lp.page.locator("[data-cb-lp=load]")).to_be_disabled()
+    lp.pick("run-global")                       # answered at once, while big-run is still pending
+    expect(lp.rows()).to_have_count(4)
+    assert len(lp.held) == 1
+    lp.release()                                # the stale big-run answer finally arrives
+    lp.page.wait_for_timeout(300)
+    expect(lp.rows()).to_have_count(4)
+    expect(lp.runs().filter(has_text="run-global")).to_have_class("cb-lp-run active")
+    expect(lp.page.locator("[data-cb-lp=selected-count]")).to_have_text("4 of 4 selected")
+    lp.load()
+    assert lp.state()["g"] == GLOBAL_GROUPS
+
+
+def test_a_truncated_group_structure_still_loads_whole(lp):
+    lp.max_prompts = 3                          # the server lists 3 of the 4 combinations
+    lp.setup(global_positive_groups=[["old"]])
+    lp.open()
+    lp.pick("run-global")
+    expect(lp.rows()).to_have_count(3)
+    expect(lp.page.locator("[data-cb-lp=prompts]")).to_contain_text(
+        "Only the first 3 of 4 combinations are listed. Loading with everything selected keeps the whole group structure.")
+    expect(lp.summary()).to_have_text("Replaces your 1 prompt with 4 prompts.")
+    lp.page.get_by_label("Add to current prompts").check()
+    expect(lp.summary()).to_have_text("Adds 3 prompts to your 1.")       # Add works on the listed rows only
+    lp.page.get_by_label("Replace current prompts").check()
+    lp.load()
+    assert lp.state()["g"] == GLOBAL_GROUPS
+
+
+def test_a_truncated_image_list_loads_exactly_the_listed_prompts(lp):
+    lp.max_prompts = 50
+    lp.open()
+    lp.pick("big-run")
+    expect(lp.rows()).to_have_count(50)
+    expect(lp.page.locator("[data-cb-lp=selected-count]")).to_have_text("50 of 50 selected")
+    expect(lp.page.locator("[data-cb-lp=prompts]")).to_contain_text("Only the first 50 of 700 prompts are listed.")
+    expect(lp.sources().nth(0).locator(".cb-lp-source-detail")).to_contain_text("700 prompts")
+    expect(lp.summary()).to_have_text("Loads 50 prompts.")
+    lp.load()
+    assert lp.state()["g"] == [[f"big prompt number {i:03d}" for i in range(50)]]
+
+
+def test_final_prompts_of_scanned_images_are_flagged(lp):
+    scan = [{"id": i, "positive": f"scanned prompt {i}, some_trigger", "negative": "", "favorited": False} for i in range(3)]
+    _write(lp.base, "scan-a1111", {"session_name": "scan-a1111", "items": scan, "meta": {}}, T0 + 5000)
+    lp.open()
+    lp.pick("scan-a1111")
+    expect(lp.page.locator("[data-cb-lp=final-hint]")).to_contain_text("These are the final prompts the images were made with")
+    expect(lp.page.locator(".cb-lp-neg")).to_contain_text("no negative prompt")
+    assert lp.page.locator("[data-cb-lp=negative]").count() == 0
+    lp.load()
+    assert lp.state()["g"] == [["scanned prompt 2, some_trigger", "scanned prompt 1, some_trigger", "scanned prompt 0, some_trigger"]]
+
+
+def test_focus_stays_in_the_dialog_and_returns_to_the_button(lp):
+    lp.page.locator("#cb-load-prompts-btn").focus()
+    lp.page.keyboard.press("Enter")
+    expect(lp.modal).to_be_visible()
+    assert lp.page.evaluate("document.activeElement.getAttribute('aria-label')") == "Filter runs"
+    lp.page.keyboard.press("Shift+Tab")         # backwards from the first stop wraps to the last one
+    assert lp.page.evaluate("document.activeElement.closest('.cb-lp-modal') !== null")
+    for _ in range(12):                         # and Tab never walks out into the page behind
+        lp.page.keyboard.press("Tab")
+        assert lp.page.evaluate("document.activeElement.closest('.cb-lp-modal') !== null")
+    lp.page.keyboard.press("Escape")
+    expect(lp.modal).to_have_count(0)
+    assert lp.page.evaluate("document.activeElement.id") == "cb-load-prompts-btn"
+
+
+def test_opening_twice_from_code_leaves_one_picker_and_no_stuck_escape_handler(lp):
+    lp.page.evaluate("""async () => {
+        const m = await import('/conf_builder/conf-builder-load-prompts.js');
+        m.openLoadPromptsModal(window.__node);
+        m.openLoadPromptsModal(window.__node);
+        window.__keys = [];
+        document.addEventListener('keydown', e => window.__keys.push(e.key));
+    }""")
+    expect(lp.page.locator(".cb-lp-overlay")).to_have_count(1)
+    lp.page.locator(".cb-lp-x").click()         # closed by mouse: a leaked handler of the first picker would
+    expect(lp.modal).to_have_count(0)           # still be waiting to swallow the next Escape
+    lp.page.keyboard.press("Escape")
+    assert lp.page.evaluate("window.__keys") == ["Escape"]
+

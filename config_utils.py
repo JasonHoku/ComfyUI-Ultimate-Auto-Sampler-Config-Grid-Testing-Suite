@@ -99,12 +99,28 @@ def parse_prompt_input_nested(prompt_input: str):
 
 
 SESSION_PROMPTS_MAX = 5000  # prompts listed per source by the Builder's "Load prompts" picker
+SESSION_PROMPTS_COUNT_CAP = 10 ** 15  # "total" of a source is capped here (still an exact JS number)
 
 
 def _prompt_groups_from_positive(positive):
-    """A config's `positive` (plain string, flat option list or nested structure) as Builder prompt groups."""
+    """A config's `positive` (plain string, flat option list or nested structure) as Builder prompt groups.
+
+    A string goes through the same reading the Generator gives it (parse_prompt_input_nested): text that is
+    a JSON list is that structure, anything else is one prompt (quotes stripped, a JSON scalar as its str).
+    Without this an API-submitted `"positive": "[\"a\", \"b\"]"` would load as ONE literal prompt while
+    the run it came from made two.
+    """
     if isinstance(positive, str):
-        return [[positive]] if positive.strip() else []
+        if not positive.strip():
+            return []
+        try:
+            parsed = json.loads(positive.strip())
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            return _prompt_groups_from_positive(parsed)
+        text = parse_prompt_input_nested(positive)[0]
+        return [[text]] if text.strip() else []
     if isinstance(positive, list) and positive:
         if any(isinstance(part, list) for part in positive):
             return positive
@@ -148,6 +164,8 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
         a config relied on them (or no configs were recorded).
     kind "images": every distinct prompt found on the run's images, in generation order. Offered whenever
         the run has images, so runs without recorded configs (directory scans, old sessions) still load.
+        It uses each image's configured prompt (config_positive) and falls back to the final prompt;
+        "final_prompts" counts the listed prompts that only exist in that final form.
     "positive_groups" is the structure the Builder stores (state.global_positive_groups). "prompts" is its
     expansion, cut to max_prompts ("total" is the full count), each with the number of images and of
     favorited images that used that exact prompt. For kind "images" positive_groups is None: the listed
@@ -161,7 +179,8 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
     items = manifest.get("items") if isinstance(manifest.get("items"), list) else []
     max_prompts = max(1, int(max_prompts))
 
-    usage = {}      # prompt text -> [images, favorites]; manifests are newest first, so walk them backwards
+    # prompt text -> [images, favorites, images that had the configured prompt on record]
+    usage = {}      # manifests are newest first, so walk them backwards
     negatives = {}  # negative text -> images
     item_count = 0
     favorite_count = 0
@@ -172,13 +191,15 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
         favorited = bool(item.get("favorited"))
         favorite_count += favorited
         text = item.get("config_positive")  # the prompt as configured, before trigger words were added
-        if not isinstance(text, str) or not text.strip():
+        configured = isinstance(text, str) and bool(text.strip())
+        if not configured:
             text = item.get("positive")
         if not isinstance(text, str) or not text.strip():
             continue
-        stat = usage.setdefault(text, [0, 0])
+        stat = usage.setdefault(text, [0, 0, 0])
         stat[0] += 1
         stat[1] += favorited
+        stat[2] += configured
         negative = item.get("config_negative")
         if not isinstance(negative, str):
             negative = item.get("negative")
@@ -188,11 +209,16 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
     sources = []
 
     def add(kind, groups, negative, **extra):
-        total = count_prompt_structure(groups)
-        if total <= 0:
+        try:
+            # capped: a product of thousands of groups is an int json cannot even print
+            total = min(count_prompt_structure(groups), SESSION_PROMPTS_COUNT_CAP)
+            texts = expand_prompt_structure(groups, max_prompts) if total > 0 else []
+        except RecursionError:
+            return  # nested hundreds of levels deep: not something a run produced, skip this set only
+        if not texts:
             return
         prompts = []
-        for text in expand_prompt_structure(groups, max_prompts):
+        for text in texts:
             stat = usage.get(text) or (0, 0)
             prompts.append({"text": text, "images": stat[0], "favorites": stat[1]})
         source = {"id": f"{kind}-{len(sources) + 1}", "kind": kind, "positive_groups": groups,
@@ -210,9 +236,12 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
         if not groups:
             node_inputs_used = True  # this config ran on the Generator node's own prompt inputs
             continue
-        negative = _negative_as_text(conf.get("negative"))
         kind = "global" if conf.get("_prompt_source") == "global" else "custom"
-        key = json.dumps([kind, groups, negative], sort_keys=True, default=str)
+        try:
+            negative = _negative_as_text(conf.get("negative"))
+            key = json.dumps([kind, groups, negative], sort_keys=True, default=str)
+        except RecursionError:
+            continue  # nested hundreds of levels deep: not something a run produced, skip this config only
         entry = by_prompts.setdefault(key, {"kind": kind, "groups": groups, "negative": negative,
                                             "configs": [], "config_names": []})
         entry["configs"].append(position)
@@ -225,12 +254,8 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
 
     node_positive = meta.get("positive")
     if node_inputs_used and isinstance(node_positive, str) and node_positive.strip():
-        try:
-            parsed = json.loads(node_positive)
-        except (TypeError, ValueError):
-            parsed = None
-        groups = _prompt_groups_from_positive(parsed if isinstance(parsed, list) else node_positive)
-        add("node", groups, meta.get("negative") if isinstance(meta.get("negative"), str) else "")
+        add("node", _prompt_groups_from_positive(node_positive),
+            meta.get("negative") if isinstance(meta.get("negative"), str) else "")
 
     if usage:
         texts = list(usage)[:max_prompts]
@@ -238,6 +263,9 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
             "id": f"images-{len(sources) + 1}", "kind": "images", "positive_groups": None,
             "negative": max(negatives, key=negatives.get) if negatives else "",  # the most used one
             "negative_variants": len(negatives),
+            # listed prompts known only as the final text sent to the model (scans, old runs): LoRA trigger
+            # words that were added at the time are part of them
+            "final_prompts": sum(1 for t in texts if usage[t][2] == 0),
             "prompts": [{"text": t, "images": usage[t][0], "favorites": usage[t][1]} for t in texts],
             "total": len(usage), "truncated": len(usage) > len(texts),
         })

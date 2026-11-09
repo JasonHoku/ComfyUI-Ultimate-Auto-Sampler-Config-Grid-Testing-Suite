@@ -59,6 +59,13 @@ test('a truncated structure still loads whole when everything listed is selected
     assert.strictEqual(r.count, 1e12);
 });
 
+test('a truncated image list reports the prompts it really loads, not the run total', () => {
+    const cut = { ...images, total: 9000, truncated: true };
+    const r = buildLoadedGroups([], cut, all(cut), 'replace');
+    assert.deepStrictEqual(r.groups, [['p1', 'p2', 'p3']]);
+    assert.strictEqual(r.count, 3);
+});
+
 test('replace with a partial selection loads one flat group of the picked prompts, in order', () => {
     const r = buildLoadedGroups([['old']], structured, new Set([3, 0]), 'replace');
     assert.deepStrictEqual(r.groups, [['a cat, in space', 'a dog, at sea']]);

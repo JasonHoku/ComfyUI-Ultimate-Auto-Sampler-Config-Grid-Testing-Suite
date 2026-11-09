@@ -86,7 +86,10 @@ export function buildLoadedGroups(currentGroups, source, selected, mode) {
 
     if (!currentList.length) {
         if (picked.length === rows.length) {
-            return { groups: sourceGroups(source), count: Number(source.total) || picked.length, added: picked.length, kept: 0, flattened: false };
+            // a recorded structure loads whole (its real total); a plain list loads exactly the rows listed
+            const structured = Array.isArray(source.positive_groups) && source.positive_groups.length > 0;
+            const count = structured ? (Number(source.total) || picked.length) : picked.length;
+            return { groups: sourceGroups(source), count, added: picked.length, kept: 0, flattened: false };
         }
         return { groups: [picked], count: picked.length, added: picked.length, kept: 0, flattened: false };
     }
@@ -151,6 +154,7 @@ function ensureStyles() {
         .cb-lp-mini { background: #3a3a3a; border: 1px solid #555; color: #ddd; border-radius: 4px; padding: 6px 9px; font-size: 12px; cursor: pointer; white-space: nowrap; }
         .cb-lp-mini:hover { background: #4a4a4a; }
         .cb-lp-count { font-size: 12px; color: #999; white-space: nowrap; }
+        .cb-lp-hint { flex-shrink: 0; font-size: 11px; color: #d0a84a; line-height: 1.4; }
         .cb-lp-prompt { display: flex; align-items: flex-start; gap: 9px; padding: 7px 9px; border-bottom: 1px solid #2c2c2c; cursor: pointer; font-size: 12px; line-height: 1.45; }
         .cb-lp-prompt:hover { background: #262626; }
         .cb-lp-prompt input { margin: 2px 0 0 0; flex-shrink: 0; }
@@ -210,7 +214,8 @@ async function fetchJson(url, notFoundText) {
 export function openLoadPromptsModal(node) {
     ensureStyles();
     const existing = document.querySelector(".cb-lp-overlay");
-    if (existing) existing.remove();
+    if (existing) { if (existing._cbLpClose) existing._cbLpClose(); else existing.remove(); }
+    const opener = document.activeElement; // focus goes back here when the picker closes
 
     const ui = node.uiState || (node.uiState = {});
     const st = {
@@ -229,13 +234,25 @@ export function openLoadPromptsModal(node) {
     const close = () => {
         document.removeEventListener("keydown", onKey, true);
         overlay.remove();
+        if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
     };
+    overlay._cbLpClose = close;
     const onKey = (e) => {
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
     };
     document.addEventListener("keydown", onKey, true);
-    // keep typing in the picker away from the graph's own shortcuts (Delete, Ctrl+A, ...)
-    overlay.addEventListener("keydown", (e) => e.stopPropagation());
+    overlay.addEventListener("keydown", (e) => {
+        // keep typing in the picker away from the graph's own shortcuts (Delete, Ctrl+A, ...)
+        e.stopPropagation();
+        if (e.key !== "Tab") return;
+        // and keep Tab inside the dialog instead of walking into the page behind it
+        const stops = Array.from(modal.querySelectorAll("button, input, select, textarea"))
+            .filter(n => !n.disabled && n.offsetParent !== null);
+        if (!stops.length) return;
+        const first = stops[0], last = stops[stops.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
     overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
 
     // ----- header
@@ -486,6 +503,14 @@ export function openLoadPromptsModal(node) {
         }
         tools.appendChild(count);
         detail.appendChild(tools);
+        const finals = Number(source.final_prompts) || 0;
+        if (finals > 0) {
+            const hint = el("div", "cb-lp-hint", finals === rows.length
+                ? "These are the final prompts the images were made with (no configured prompt on record), so LoRA trigger words added at the time are part of them."
+                : `${finals.toLocaleString("en-US")} of these prompts are only known as the final text an image was made with, so LoRA trigger words added at the time are part of them.`);
+            hint.setAttribute("data-cb-lp", "final-hint");
+            detail.appendChild(hint);
+        }
         detail.appendChild(list);
         drawRows();
         count.textContent = `${st.selected.size.toLocaleString("en-US")} of ${rows.length.toLocaleString("en-US")} selected`;

@@ -157,6 +157,66 @@ def test_positive_shapes_become_builder_groups(positive, groups, texts):
     assert parse_prompt_input_nested(json.dumps(src["positive_groups"])) == texts
 
 
+@pytest.mark.parametrize("positive, groups, texts", [
+    ('["a", "b"]', [["a", "b"]], ["a", "b"]),                         # a JSON list typed as a string (run API)
+    ('[["a", "b"], ["c"]]', [["a", "b"], ["c"]], ["a, c", "b, c"]),
+    ('"quoted"', [["quoted"]], ["quoted"]),
+    ("'single quoted'", [["single quoted"]], ["single quoted"]),
+    ("true", [["True"]], ["True"]),
+    ("12", [["12"]], ["12"]),
+    ("  spaced text  ", [["spaced text"]], ["spaced text"]),
+])
+def test_string_positives_are_read_the_way_the_generator_reads_them(positive, groups, texts):
+    for manifest in (_manifest([{"positive": positive, "_prompt_source": "custom"}]),
+                     _manifest([{"sampler": "euler"}], meta={"positive": positive})):
+        src = session_prompt_sources(manifest)["sources"][0]
+        assert src["positive_groups"] == groups
+        assert [p["text"] for p in src["prompts"]] == texts == parse_prompt_input_nested(positive)
+        # and loading those groups into the Builder runs the same prompts again
+        assert parse_prompt_input_nested(json.dumps(src["positive_groups"])) == texts
+
+
+@pytest.mark.parametrize("positive", ["[]", "0", "false", "null", '""', "{}"])
+def test_string_positives_that_run_as_a_blank_prompt_offer_nothing(positive):
+    assert parse_prompt_input_nested(positive) == [""]
+    assert session_prompt_sources(_manifest([{"positive": positive}]))["sources"] == []
+
+
+def test_a_product_too_large_to_print_is_capped_not_a_crash():
+    groups = [["a", "b"]] * 20000                       # 2**20000 prompts: an int json.dumps refuses
+    result = session_prompt_sources(_manifest([{"positive": groups, "_prompt_source": "global"}]), max_prompts=4)
+    src = result["sources"][0]
+    assert src["total"] == 10 ** 15 and src["truncated"] is True and len(src["prompts"]) == 4
+    assert len(json.dumps(result)) > 0
+
+
+def test_absurdly_deep_nesting_skips_that_set_only():
+    deep = ["x"]
+    for _ in range(5000):
+        deep = [deep, ["y"]]
+    configs = [{"positive": deep, "_prompt_source": "custom"}, {"positive": "fine", "_prompt_source": "global"},
+               {"positive": "also fine", "negative": deep}]
+    # handed over already parsed: a JSON file this deep could not even be loaded
+    manifest = {"meta": {"configs_json": {"configs": configs}}, "items": [_item("fine")]}
+    result = session_prompt_sources(manifest)
+    assert _kinds(result) == ["global", "images"]
+
+    shallow = ["x"]
+    for _ in range(300):                                # deep, but within what json and the expansion handle
+        shallow = [shallow, ["y"]]
+    src = session_prompt_sources({"meta": {"configs_json": {"configs": [{"positive": shallow}]}}})["sources"][0]
+    assert src["total"] == 1 and src["prompts"][0]["text"] == ", ".join(["x"] + ["y"] * 300)
+
+
+def test_image_prompts_known_only_in_final_form_are_counted():
+    items = [_item("scanned one", config_positive=False), _item("generated"), _item("scanned two", config_positive=False),
+             _item("generated", config_positive=False, positive="generated")]
+    src = session_prompt_sources({"items": items})["sources"][0]
+    assert [p["text"] for p in src["prompts"]] == ["generated", "scanned two, trigger", "scanned one, trigger"]
+    assert src["final_prompts"] == 2          # "generated" has its configured prompt on record
+    assert session_prompt_sources({"items": [_item("a"), _item("b")]})["sources"][0]["final_prompts"] == 0
+
+
 def test_negative_option_list_is_kept_as_json_text():
     result = session_prompt_sources(_manifest([{"positive": "p", "negative": ["n1", "n2"]}]))
     assert result["sources"][0]["negative"] == '["n1", "n2"]'

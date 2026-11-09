@@ -5642,9 +5642,9 @@ export function renderGlobalPromptsSection(node, container) {
 
     // Info text + "Load prompts" (prompts only, from a previous run; see conf-builder-load-prompts.js)
     const infoRow = document.createElement("div");
-    infoRow.style.cssText = "display: flex; align-items: center; gap: 12px;";
+    infoRow.style.cssText = "display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;"; // the button drops below the text in a narrow node
     const info = document.createElement("div");
-    info.style.cssText = "font-size: 11px; color: #999; font-style: italic; flex: 1;";
+    info.style.cssText = "font-size: 11px; color: #999; font-style: italic; flex: 1 1 260px; min-width: 0;";
     info.textContent = "These prompts override the sampler node's positive/negative text inputs for ALL config arrays. Per-config prompts (below) can further override these.";
     infoRow.appendChild(info);
     const loadPromptsBtn = document.createElement("button");

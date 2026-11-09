@@ -47,7 +47,7 @@ Read `ProjectStructure.md` in this directory for the full reference (file struct
 | `web/conf_builder/conf-builder-utilities.js` | 866 | Model-list cache (`LS_CACHE_VERSION`), `getIterationCount()`, LoRA string helpers. No config converter: the preview calls `/configbuilder/preview` |
 | `web/conf_builder/conf-builder-config-management.js` | 7736 | All config builder UI rendering. Upscaling section, preview fetch |
 | `web/conf_builder/conf-builder-workflow-sweep.js` | 806 | Workflow Sweep UI (load API workflow, axes, dry run, start/pause/cancel) |
-| `web/conf_builder/conf-builder-load-prompts.js` | 589 | "Load prompts" picker (Global Prompts section): loads ONLY the prompts of a previous run. Prompt sets come from `GET /configbuilder/session_prompts` (`config_utils.session_prompt_sources`) |
+| `web/conf_builder/conf-builder-load-prompts.js` | 614 | "Load prompts" picker (Global Prompts section): loads ONLY the prompts of a previous run. Prompt sets come from `GET /configbuilder/session_prompts` (`config_utils.session_prompt_sources`) |
 | `resources/logic_utils.js` | 1073 | Dashboard helpers: `exportFavorites()`, `deleteNonFavorites()`, `loadSession()`, `scanDirectory()` |
 | `resources/logic_ui.js` | ~2620 | Dashboard DOM: cards, modals, analytics |
 | `resources/logic_comfynodes.js`, `resources/logic_upscale_edit.js` | small | Pure node-testable helpers: `buildComfyNodesWorkflow()` (moved out of logic_ui.js); upscale step defaults, validation, `moveItem`, `configsEqual`, `presetFromConfig`, `countUpscaleOutputs` |
