@@ -109,6 +109,34 @@ function _ensureUpscaleStepFields(step) {
     if (!step.florence2) step.florence2 = _defaultFlorence2Options();
 }
 
+// HiRes model override (job level): run every HiRes pass through a different checkpoint (+ LoRA stack).
+// "" / null mean "keep each image's own value". Old presets have no hires_model: they are disabled.
+function _defaultHiresModel() {
+    return { enabled: false, model: '', vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, source: '' };
+}
+
+// Always a complete, detached hires_model object. Numbers stay as given (even a bad one) so validation can flag it.
+function _normalizeHiresModel(h) {
+    var d = _defaultHiresModel();
+    if (!h || typeof h !== 'object' || Array.isArray(h)) return d;
+    function str(v, fallback) { return (typeof v === 'string') ? v : fallback; }
+    function numOrNull(v) {
+        if (v === null || v === undefined) return null;
+        if (typeof v === 'string' && v.trim() === '') return null;
+        return v;
+    }
+    d.enabled = !!h.enabled;
+    d.model = str(h.model, '');
+    d.vae = str(h.vae, '');
+    d.lora = str(h.lora, '').trim() === '' ? 'None' : h.lora;
+    d.sampler = str(h.sampler, '');
+    d.scheduler = str(h.scheduler, '');
+    d.cfg = numOrNull(h.cfg);
+    d.clip_skip = numOrNull(h.clip_skip);
+    d.source = str(h.source, '');
+    return d;
+}
+
 // Deep-cloned config with defaults for every pipeline/step. Never invents a pipeline or a step.
 function normalizeUpscaleConfig(cfg) {
     var src = (cfg && typeof cfg === 'object') ? cfg : {};
@@ -116,7 +144,8 @@ function normalizeUpscaleConfig(cfg) {
         pipelines: [],
         hires_prompt_adjust: !!src.hires_prompt_adjust,
         hires_prompt_behavior: src.hires_prompt_behavior || 'append_end',
-        hires_prompt_text: src.hires_prompt_text || ''
+        hires_prompt_text: src.hires_prompt_text || '',
+        hires_model: _normalizeHiresModel(src.hires_model)
     };
     (Array.isArray(src.pipelines) ? src.pipelines : []).forEach(function(p) {
         if (!p || typeof p !== 'object') return;
@@ -153,6 +182,22 @@ function _upNumList(v) {
 }
 
 function _upIsInt(n) { return n !== null && Math.floor(n) === n; }
+
+var _HIRES_MODES = ['hires_only', 'model_then_hires', 'florence2_hires'];
+
+// "None"/"" or "name:m:c + name2:m" (strengths optional, numeric when present)
+function _validLoraStack(s) {
+    if (s === null || s === undefined) return true;
+    if (typeof s !== 'string') return false;
+    var t = s.trim();
+    if (t === '' || t === 'None') return true;
+    return t.split('+').every(function(part) {
+        var bits = part.trim().split(':');
+        if (bits.length > 3 || !bits[0].trim()) return false;
+        for (var i = 1; i < bits.length; i++) { if (_upNum(bits[i]) === null) return false; }
+        return true;
+    });
+}
 
 // -> {ok, errors:[{path, field, msg}], warnings:[...]}. path is "p0.s1" (pipeline/step index) or "".
 function validateUpscaleConfig(cfg, opts) {
@@ -237,6 +282,27 @@ function validateUpscaleConfig(cfg, opts) {
         });
     });
     if (!anyActive) err('', 'pipelines', 'Turn on at least one pipeline that has an active step');
+    // HiRes model override (twin of upscale_runner): rules apply to the values even while switched off,
+    // except "model required" and the no-HiRes-step warning, which only matter when it is on.
+    var hm = c.hires_model;
+    if (hm.enabled && !String(hm.model || '').trim()) err('', 'hires_model.model', 'Choose a checkpoint for the HiRes model');
+    if (hm.cfg !== null) {
+        var hc = _upNum(hm.cfg);
+        if (hc === null || hc < 0 || hc > 100) err('', 'hires_model.cfg', 'HiRes CFG must be a number from 0 to 100');
+    }
+    if (hm.clip_skip !== null) {
+        var hk = _upNum(hm.clip_skip);
+        if (hk === null || !_upIsInt(hk) || hk < -24 || hk > 24) err('', 'hires_model.clip_skip', 'HiRes clip skip must be a whole number from -24 to 24');
+    }
+    if (!_validLoraStack(hm.lora)) err('', 'hires_model.lora', 'LoRA stack must be name:model:clip entries joined with +');
+    if (hm.enabled) {
+        var anyHires = c.pipelines.some(function(pipe) {
+            return pipe.active !== false && pipe.steps.some(function(s) {
+                return s.active !== false && _HIRES_MODES.indexOf(s.mode) >= 0;
+            });
+        });
+        if (!anyHires) warn('', 'hires_model.enabled', 'HiRes model is set but no step runs a HiRes pass');
+    }
     if (c.hires_prompt_adjust && !String(c.hires_prompt_text || '').trim()) {
         warn('', 'hires_prompt_text', 'Prompt adjustment is on but the HiRes prompt is empty');
     }
@@ -281,8 +347,70 @@ function presetFromConfig(name, cfg) {
         pipelines: n.pipelines,
         hires_prompt_adjust: n.hires_prompt_adjust,
         hires_prompt_behavior: n.hires_prompt_behavior,
-        hires_prompt_text: n.hires_prompt_text
+        hires_prompt_text: n.hires_prompt_text,
+        hires_model: n.hires_model
     };
+}
+
+// ---- HiRes model labels (pure; the modal and its picker use these) -----------------------------------
+// "XL/dreamshaper_v8.safetensors" -> "dreamshaper_v8"
+function hiresModelShortName(name) {
+    var s = String(name == null ? '' : name).split(/[\\/]/).pop();
+    return s.replace(/\.(safetensors|ckpt|pt|pth|gguf|bin)$/i, '');
+}
+
+// "a/detail.safetensors:0.8:0.8 + b.safetensors:1:0.5" -> "detail:0.8 + b:1:0.5"; "None"/"" -> ""
+function hiresLoraShort(stack) {
+    var t = String(stack == null ? '' : stack).trim();
+    if (!t || t === 'None') return '';
+    return t.split('+').map(function(part) {
+        var bits = part.trim().split(':');
+        var out = hiresModelShortName(bits[0].trim());
+        if (bits.length > 1) out += ':' + bits[1].trim();
+        if (bits.length > 2 && bits[2].trim() !== bits[1].trim()) out += ':' + bits[2].trim();
+        return out;
+    }).filter(function(x) { return x; }).join(' + ');
+}
+
+// "euler_ancestral · normal · 30 steps · cfg 5 · clip -2" (missing parts are left out)
+function hiresSettingsLine(setup) {
+    var s = setup || {};
+    var parts = [];
+    function has(v) { return v !== null && v !== undefined && String(v) !== ''; }
+    if (has(s.sampler)) parts.push(String(s.sampler));
+    if (has(s.scheduler)) parts.push(String(s.scheduler));
+    if (has(s.steps)) parts.push(s.steps + ' steps');
+    if (has(s.cfg)) parts.push('cfg ' + s.cfg);
+    if (has(s.clip_skip)) parts.push('clip ' + s.clip_skip);
+    return parts.join(' · ');
+}
+
+// A picker setup row -> hires_model (enabled). A VAE that is not a real file name stays "" (session default).
+function hiresModelFromSetup(setup, runName) {
+    var s = setup || {};
+    var h = _defaultHiresModel();
+    var vae = String(s.vae == null ? '' : s.vae).trim();
+    var lora = String(s.lora == null ? '' : s.lora).trim();
+    h.enabled = true;
+    h.model = String(s.model || '');
+    h.lora = (lora === '' ? 'None' : lora);
+    h.vae = (vae === '' || /^(default|none)$/i.test(vae)) ? '' : vae;
+    h.sampler = s.sampler ? String(s.sampler) : '';
+    h.scheduler = s.scheduler ? String(s.scheduler) : '';
+    h.cfg = (s.cfg === null || s.cfg === undefined || s.cfg === '' || isNaN(Number(s.cfg))) ? null : Number(s.cfg);
+    h.clip_skip = (s.clip_skip === null || s.clip_skip === undefined || s.clip_skip === '' || isNaN(Number(s.clip_skip))) ? null : Number(s.clip_skip);
+    h.source = (runName ? runName + ' · ' : '') + hiresModelShortName(h.model);
+    return h;
+}
+
+// Runs for the picker: filter by name (case-insensitive substring), current session first, rest as given
+function hiresRunsForPicker(sessions, currentName, filter) {
+    var list = Array.isArray(sessions) ? sessions.filter(function(s) { return s && typeof s.name === 'string'; }) : [];
+    var f = String(filter || '').trim().toLowerCase();
+    if (f) list = list.filter(function(s) { return s.name.toLowerCase().indexOf(f) >= 0; });
+    var cur = [], rest = [];
+    list.forEach(function(s) { (s.name === currentName ? cur : rest).push(s); });
+    return cur.concat(rest);
 }
 
 // ---- output counting (mirrors upscale_runner._upscale_one_item) ------------------------------------
@@ -325,6 +453,9 @@ if (typeof module !== 'undefined' && module.exports) {
         _defaultUpscaleStep: _defaultUpscaleStep, _ensureUpscaleStepFields: _ensureUpscaleStepFields,
         normalizeUpscaleConfig: normalizeUpscaleConfig, validateUpscaleConfig: validateUpscaleConfig,
         moveItem: moveItem, configsEqual: configsEqual, presetFromConfig: presetFromConfig,
-        countUpscaleOutputs: countUpscaleOutputs
+        countUpscaleOutputs: countUpscaleOutputs,
+        _defaultHiresModel: _defaultHiresModel, hiresModelShortName: hiresModelShortName,
+        hiresLoraShort: hiresLoraShort, hiresSettingsLine: hiresSettingsLine,
+        hiresModelFromSetup: hiresModelFromSetup, hiresRunsForPicker: hiresRunsForPicker
     };
 }
