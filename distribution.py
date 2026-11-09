@@ -91,6 +91,21 @@ def clear_active_manager():
         _c.clear_active_manager()
 
 
+def get_active_manager():
+    """The DistributionManager the companion's HTTP routes currently serve, or None.
+
+    None as well when the companion is missing (cleanup paths run without it). Every companion
+    exposes the routes module's getter; a newer one may offer get_active_manager directly.
+    """
+    if not is_distribution_available():
+        return None
+    import comfyui_uscg_distributed as _c
+    getter = getattr(_c, "get_active_manager", None)
+    if not callable(getter):
+        getter = getattr(getattr(_c, "usrv_dist_routes", None), "get_distribution_manager", None)
+    return getter() if callable(getter) else None
+
+
 def notify_workers_to_start(worker_urls, master_url, session_name,
                             sync_models_to_workers=False):
     return _require_companion().notify_workers_to_start(

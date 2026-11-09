@@ -170,6 +170,7 @@ _GEN_ORCH_DEPS = {
         "create_manager": lambda *a, **kw: None,
         "set_active_manager": lambda m: None,
         "clear_active_manager": lambda: None,
+        "get_active_manager": lambda: None,
         "notify_workers_to_start": lambda *a, **kw: [],
         "stop_all_workers": lambda u: None,
         "get_master_url": lambda: "http://127.0.0.1:8188",

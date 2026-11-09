@@ -3211,6 +3211,36 @@ def _dist_wait_timeout(distribution_config):
     return int(distribution_config.get("wait_timeout", max(600, claim_timeout)))
 
 
+def _release_manager_when_workers_silent(manager, *, quiet_s=30, poll_s=10, max_polls=30,
+                                         sleep=time.sleep, now=time.time):
+    """End of a distributed run: keep the manager published until every registered worker has been
+    silent for quiet_s (a slow worker may still be uploading its last image), at most max_polls polls,
+    then unpublish it.
+
+    Only the manager this run published is ever cleared. Queued back-to-back runs start the next run
+    (which publishes its own manager) a fraction of a second after this one ends; the old cleanup used to
+    clear whatever was published, so the new run's workers got 503 on every submit and heartbeat
+    ("Master finished before we could submit job ..."), stopped, and the master re-rendered their jobs
+    after the claim timeout.
+    """
+    for _ in range(max_polls):
+        sleep(poll_s)
+        if not manager or not getattr(manager, "_workers", None):
+            break
+        t = now()
+        with manager._lock:
+            any_alive = any(t - w.get("last_heartbeat", 0) < quiet_s for w in manager._workers.values())
+        if not any_alive:
+            break
+    current = distribution.get_active_manager()
+    if current is manager:
+        distribution.clear_active_manager()
+        return True
+    if current is not None:
+        print("[Distribution] ℹ️ A newer run owns the distribution manager; leaving it published")
+    return False
+
+
 def _force_reclaim_remote(manager, JobState):
     """Move every job claimed by a remote worker back to pending (the master renders them itself).
     Returns how many jobs were moved."""
@@ -4373,30 +4403,11 @@ def _run_distributed_generation(
     distribution.stop_all_workers(worker_urls)
     manager.deactivate()
 
-    # Don't clear_active_manager() immediately — a slow worker may still
-    # be in the middle of submitting a result. The submit_result route only needs
-    # manager != None (it does NOT check is_active). Deactivation already prevents
-    # new job claims (claim_job returns 503). Delay the cleanup with a daemon thread
-    # that waits for workers to go silent before clearing the manager.
-    def _delayed_manager_cleanup():
-        # Wait up to 5 minutes for all workers to stop submitting.
-        # Check every 10s whether any registered workers still have recent heartbeats.
-        for _ in range(30):  # 30 × 10s = 5 minutes max
-            time.sleep(10)
-            if not manager or not manager._workers:
-                break
-            now = time.time()
-            any_alive = False
-            with manager._lock:
-                for w in manager._workers.values():
-                    if now - w.get("last_heartbeat", 0) < 30:
-                        any_alive = True
-                        break
-            if not any_alive:
-                break
-        distribution.clear_active_manager()
-
-    threading.Thread(target=_delayed_manager_cleanup, daemon=True).start()
+    # Don't clear_active_manager() immediately — a slow worker may still be in the middle of
+    # submitting a result (submit_result only needs manager != None; deactivation already blocks new
+    # claims). A daemon thread unpublishes the manager once the workers have gone silent, and only if
+    # it is still THIS run's manager (see _release_manager_when_workers_silent).
+    threading.Thread(target=_release_manager_when_workers_silent, args=(manager,), daemon=True).start()
 
     _cleanup_per_config_remote_workers(per_config_remote_workers)
     if remote_vae_worker:
