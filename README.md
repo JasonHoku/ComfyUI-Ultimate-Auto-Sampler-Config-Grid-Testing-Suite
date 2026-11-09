@@ -850,6 +850,7 @@ The editor provides a visual chip interface for building and editing these varia
 * Every prompt has a checkbox, the number of images that used it and a ★ count of favorited images. **★ Favorited** keeps only the prompts that produced a favorite. With everything ticked, the run's group structure is loaded exactly as it was; a partial selection loads the ticked prompts as one group.
 * **Replace current prompts** swaps the Global Prompts. **Add to current prompts** keeps yours and appends the new ones: duplicates are skipped and both sides are written out as one list.
 * **Also load the negative prompt** is on for Replace and off for Add until you change it.
+* After updating the node pack, restart ComfyUI once: the button appears as soon as the page reloads, but reading a run needs the new server code (the picker says so if it is missing).
 
 ### Prompt Combinators & Regional Prompts (COUPLE)
 

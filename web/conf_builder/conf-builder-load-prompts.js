@@ -22,6 +22,7 @@ export const LOAD_PROMPTS_ADD_LIMIT = 5000;
 /** Prompt rows drawn at once; the filter box reaches the rest. */
 const MAX_VISIBLE_ROWS = 300;
 const STYLE_ID = "cb-lp-style";
+const RESTART_HINT = "this ComfyUI has not loaded the server part of Load prompts yet. Restart ComfyUI to finish the update.";
 
 // ---------------------------------------------------------------------------
 // pure helpers (covered by tests/js/load-prompts.test.js)
@@ -201,7 +202,11 @@ async function fetchJson(url, notFoundText) {
     let body = null;
     try { body = await resp.json(); } catch (e) { /* not JSON */ }
     if (!resp.ok) {
-        if (resp.status === 404 && notFoundText) throw new Error(notFoundText);
+        if (resp.status === 404 && notFoundText) {
+            // our route answers 404 with a JSON {error}. A bare 404 means the route itself is missing: the
+            // node pack was updated (web files are live at once) but ComfyUI still runs the old Python.
+            throw new Error(body && body.error ? notFoundText : RESTART_HINT);
+        }
         throw new Error(body && body.error ? body.error : `HTTP ${resp.status}`);
     }
     return body;

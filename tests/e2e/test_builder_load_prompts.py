@@ -109,6 +109,7 @@ class Harness:
         self.max_prompts = None      # per-source cap handed to session_prompt_sources (default: the real one)
         self.hold = None             # session whose answer is kept back until release()
         self.held = []
+        self.old_server = False      # a ComfyUI that was not restarted after the update: the route is missing
 
     def handle(self, route):
         req = route.request
@@ -126,6 +127,8 @@ class Harness:
             if self.fail_list:
                 return route.fulfill(status=500, content_type="application/json", body="[]")
             return route.fulfill(status=200, content_type="application/json", body=json.dumps(self.sessions()))
+        if path == "/configbuilder/session_prompts" and self.old_server:
+            return route.fulfill(status=404, content_type="text/plain", body="404: Not Found")   # aiohttp's own 404
         if path == "/configbuilder/session_prompts":
             raw = urllib.parse.parse_qs(query).get("session", [""])[0]
             self.prompt_requests.append(raw)
@@ -511,4 +514,17 @@ def test_opening_twice_from_code_leaves_one_picker_and_no_stuck_escape_handler(l
     expect(lp.modal).to_have_count(0)           # still be waiting to swallow the next Escape
     lp.page.keyboard.press("Escape")
     assert lp.page.evaluate("window.__keys") == ["Escape"]
+
+
+def test_a_server_that_was_not_restarted_after_the_update_says_so(lp):
+    lp.old_server = True
+    lp.open()
+    lp.pick("run-global")
+    note = lp.page.locator("[data-cb-lp=detail] .cb-lp-note.error")
+    expect(note).to_contain_text("Restart ComfyUI to finish the update")
+    expect(note).not_to_contain_text("no longer exists")
+    expect(lp.page.locator("[data-cb-lp=load]")).to_be_disabled()
+    lp.old_server = False                      # after the restart the same click works
+    lp.pick("scan-old")
+    expect(lp.rows()).to_have_count(3)
 
