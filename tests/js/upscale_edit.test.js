@@ -87,7 +87,7 @@ test('normalizeUpscaleConfig deep clones and fills every step default', () => {
 
 test('presetFromConfig has the Builder preset shape', () => {
     const p = E.presetFromConfig('Mine', { pipelines: [{ name: 'P', steps: [{}] }], hires_prompt_adjust: true, hires_prompt_text: 'x' });
-    assert.deepStrictEqual(Object.keys(p).sort(), ['hires_prompt_adjust', 'hires_prompt_behavior', 'hires_prompt_text', 'name', 'pipelines']);
+    assert.deepStrictEqual(Object.keys(p).sort(), ['hires_model', 'hires_prompt_adjust', 'hires_prompt_behavior', 'hires_prompt_text', 'name', 'pipelines']);
     assert.strictEqual(p.name, 'Mine');
     assert.strictEqual(p.hires_prompt_adjust, true);
     assert.strictEqual(p.pipelines[0].steps[0].mode, 'hires_only');

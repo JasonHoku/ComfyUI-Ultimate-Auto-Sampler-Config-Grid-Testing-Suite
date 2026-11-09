@@ -18,6 +18,9 @@ var upscaleModalState = {
     jobId: null,
     pollInterval: null,
     availableModels: [],  // Upscale model list from server
+    modelLists: null,     // {checkpoints, vae, samplers, schedulers} from the same /configbuilder/model_lists answer
+    loraNames: null,      // LoraLoader file names (fetched lazily the first time the HiRes model section is on)
+    loraLoading: false,
 };
 
 // Step defaults, normalisation, validation, moveItem, configsEqual, presetFromConfig and
@@ -28,6 +31,7 @@ function _defaultUpscaleConfig() {
     return {
         pipelines: [{ active: true, name: "Pipeline 1", steps: [_defaultUpscaleStep()] }],
         hires_prompt_adjust: false, hires_prompt_behavior: "append_end", hires_prompt_text: "",
+        hires_model: _defaultHiresModel(),
     };
 }
 
@@ -133,6 +137,10 @@ async function fetchUpscaleModels() {
         if (resp.ok) {
             var data = await resp.json();
             upscaleModalState.availableModels = data.upscale_models || [];
+            upscaleModalState.modelLists = {
+                checkpoints: data.checkpoints || [], vae: data.vae || [],
+                samplers: data.samplers || [], schedulers: data.schedulers || []
+            };
         }
     } catch (e) { console.error('Failed to fetch upscale models:', e); }
 }
@@ -337,6 +345,317 @@ function _makeCheckbox(label, checked, onChange) {
 }
 
 // ============================================================================
+// HIRES MODEL SECTION — run the HiRes passes through a different checkpoint (+ LoRA stack), with a
+// "From a previous run…" picker that copies the settings of a setup that really rendered images.
+// ============================================================================
+
+var _HM_INPUT_CSS = 'flex: 1; background: #1a1a1a; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 3px 6px; font-size: 11px;';
+
+// LoRA file names (GET /object_info/LoraLoader), fetched the first time the section is on; `done` re-fills the selects
+function _hmEnsureLoras(done) {
+    var st = upscaleModalState;
+    if (st.loraNames || st.loraLoading) return;
+    st.loraLoading = true;
+    fetch('/object_info/LoraLoader').then(function(r) { return r.ok ? r.json() : null; }).then(function(data) {
+        var names = null;
+        try { names = data.LoraLoader.input.required.lora_name[0]; } catch (e) { names = null; }
+        if (Array.isArray(names)) st.loraNames = names;     // anything else: stay null, the next render retries
+    }).catch(function() { /* no LoRA list: the text field still works */ }).then(function() {
+        st.loraLoading = false;
+        if (done) done();
+    });
+}
+
+function _hmFillSelect(sel, opts, current) {
+    sel.textContent = '';
+    opts.forEach(function(o) {
+        var opt = document.createElement('option');
+        opt.value = o.value;
+        opt.textContent = o.label;
+        if (o.value === String(current)) opt.selected = true;
+        sel.appendChild(opt);
+    });
+}
+
+// options for a select fed by a server list: a leading blank choice + the list + the current value even if unlisted
+function _hmListOptions(blankLabel, list, current) {
+    var items = Array.isArray(list) ? list.slice() : [];
+    if (current && items.indexOf(current) < 0) items.unshift(current);
+    return [{ value: '', label: blankLabel }].concat(items.map(function(x) { return { value: x, label: x }; }));
+}
+
+// number input where blank = null ("the image's own value"); the range is enforced by validation, not clamped
+function _hmOptNumber(label, current, min, max, step, placeholder, key, onChange) {
+    var row = document.createElement('div');
+    row.style.cssText = 'display: flex; align-items: center; gap: 6px; margin-bottom: 6px;';
+    var lbl = document.createElement('span');
+    lbl.textContent = label;
+    lbl.style.cssText = 'font-size: 11px; color: #999; min-width: 70px;';
+    var inp = document.createElement('input');
+    inp.type = 'number';
+    inp.value = (current === null || current === undefined) ? '' : current;
+    inp.min = min; inp.max = max; inp.step = step;
+    inp.placeholder = placeholder;
+    inp.style.cssText = _HM_INPUT_CSS + ' max-width: 110px;';
+    inp.setAttribute('data-field', key);
+    inp.onchange = function() {
+        var v = parseFloat(inp.value);
+        onChange(isNaN(v) ? null : v);
+    };
+    row.appendChild(lbl);
+    row.appendChild(inp);
+    return row;
+}
+
+function _renderHiresModelSection(config, callbacks, reRender) {
+    var st = upscaleModalState;
+    var hm = config.hires_model = _normalizeHiresModel(config.hires_model);
+    var lists = st.modelLists || {};
+
+    var box = document.createElement('div');
+    box.id = 'upscale-hires-model';
+    box.style.cssText = 'margin-bottom: 8px; padding: 6px 8px; background: #1e1e1e; border-radius: 4px;';
+    var body = document.createElement('div');
+    body.id = 'upscale-hires-model-body';
+    body.style.cssText = 'margin-top: 4px; display: ' + (hm.enabled ? 'block' : 'none') + ';';
+
+    var sourceLine = document.createElement('div');
+    sourceLine.id = 'upscale-hires-source';
+    sourceLine.style.cssText = 'font-size: 10px; color: #888; margin: 2px 0 6px 0;';
+    function showSource() {
+        sourceLine.textContent = hm.source ? 'Settings from: ' + hm.source : '';
+        sourceLine.style.display = hm.source ? 'block' : 'none';
+    }
+    function edited() { hm.source = ''; showSource(); callbacks.onUpdate(); }   // typed over: no longer "from" that run
+
+    var loraAddRow = null;
+    function fillLoras() {
+        if (!loraAddRow) return;
+        var sel = loraAddRow.querySelector('select');
+        var names = st.loraNames || [];
+        _hmFillSelect(sel, [{ value: '', label: names.length ? 'Add LoRA…' : (st.loraLoading ? 'Loading LoRAs…' : 'No LoRAs found') }]
+            .concat(names.map(function(n) { return { value: n, label: n }; })), '');
+    }
+
+    box.appendChild(_makeCheckbox('Run HiRes passes through a different model', hm.enabled, function(v) {
+        hm.enabled = v;
+        body.style.display = v ? 'block' : 'none';
+        if (v) _hmEnsureLoras(fillLoras);
+        callbacks.onUpdate();
+    }));
+
+    body.appendChild(_makeSelect('Checkpoint:', _hmListOptions('-- choose a checkpoint --', lists.checkpoints, hm.model), hm.model, function(v) {
+        hm.model = v; edited();
+    }, 'hires_model.model'));
+
+    var loraInputRow = _makeInput('LoRA stack:', hm.lora === 'None' ? '' : hm.lora, 'None  (name:model:clip + name:model:clip)', function(v) {
+        v = v.trim();
+        hm.lora = v === '' ? 'None' : v;
+        edited();
+    }, 'hires_model.lora');
+    body.appendChild(loraInputRow);
+
+    loraAddRow = _makeSelect('Add LoRA:', [{ value: '', label: 'Add LoRA…' }], '', function(v) {
+        if (!v) return;
+        var entry = v + ':1.0:1.0';
+        hm.lora = (!hm.lora || hm.lora === 'None') ? entry : hm.lora + ' + ' + entry;
+        loraInputRow.querySelector('input').value = hm.lora;
+        loraAddRow.querySelector('select').value = '';
+        edited();
+    }, 'hires_model.lora_add');
+    body.appendChild(loraAddRow);
+    fillLoras();
+
+    body.appendChild(_makeSelect('VAE:', _hmListOptions('Session default', lists.vae, hm.vae), hm.vae, function(v) {
+        hm.vae = v; edited();
+    }, 'hires_model.vae'));
+    body.appendChild(_makeSelect('Sampler:', _hmListOptions("Image's own", lists.samplers, hm.sampler), hm.sampler, function(v) {
+        hm.sampler = v; edited();
+    }, 'hires_model.sampler'));
+    body.appendChild(_makeSelect('Scheduler:', _hmListOptions("Image's own", lists.schedulers, hm.scheduler), hm.scheduler, function(v) {
+        hm.scheduler = v; edited();
+    }, 'hires_model.scheduler'));
+    body.appendChild(_hmOptNumber('CFG:', hm.cfg, 0, 100, 0.5, "image's own", 'hires_model.cfg', function(v) { hm.cfg = v; edited(); }));
+    body.appendChild(_hmOptNumber('Clip skip:', hm.clip_skip, -24, 24, 1, "image's own", 'hires_model.clip_skip', function(v) { hm.clip_skip = v; edited(); }));
+
+    var pickBtn = _upmButton('upscale-hires-pick-btn', 'From a previous run…', _UPM_BTN + 'background: #333; color: #cc99ff; border: 1px solid #665599;', function() {
+        _openHiresPicker(function(h) {
+            config.hires_model = h;
+            callbacks.onUpdate();
+            reRender();
+        });
+    });
+    pickBtn.title = 'Copy the model, LoRAs and sampler settings of an earlier run';
+    body.appendChild(pickBtn);
+    showSource();
+    body.appendChild(sourceLine);
+    box.appendChild(body);
+
+    if (hm.enabled) _hmEnsureLoras(fillLoras);
+    return box;
+}
+
+// ---- the picker -----------------------------------------------------------------------------------------
+var _hmPicker = null;       // the open picker, or null
+var _hmPickerSeq = 0;       // bumped by every run selection and by close: a slow answer for an older one is dropped
+
+function _closeHiresPicker() {
+    var p = _hmPicker;
+    _hmPickerSeq++;
+    if (!p) return;
+    _hmPicker = null;
+    document.removeEventListener('keydown', p.onKey, true);
+    if (p.overlay.parentNode) p.overlay.parentNode.removeChild(p.overlay);
+}
+
+function _hmEl(tag, css, text) {
+    var e = document.createElement(tag);
+    if (css) e.style.cssText = css;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+}
+
+function _openHiresPicker(onPick) {
+    _closeHiresPicker();
+    var p = { runs: [], selected: null, onPick: onPick };
+    _hmPicker = p;
+    var current = _upscaleSessionName();
+
+    var overlay = _hmEl('div', 'position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 1100; display: flex; align-items: center; justify-content: center;');
+    overlay.id = 'upscale-hires-picker-overlay';
+    overlay.onclick = function(e) { if (e.target === overlay) _closeHiresPicker(); };
+    var panel = _hmEl('div', 'background: #1e1e1e; border: 1px solid #444; border-radius: 8px; padding: 14px; width: 860px; max-width: 94vw; max-height: 88vh; display: flex; flex-direction: column; box-shadow: 0 8px 32px rgba(0,0,0,0.5); color: #ccc; font-size: 12px; box-sizing: border-box;');
+    panel.id = 'upscale-hires-picker';
+    p.overlay = overlay;
+
+    var head = _hmEl('div', 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;');
+    head.appendChild(_hmEl('h3', 'margin: 0; color: #fff; font-size: 14px;', 'HiRes model: settings from a previous run'));
+    head.appendChild(_upmButton('hp-close', '✕', 'background: none; border: none; color: #999; font-size: 18px; cursor: pointer;', _closeHiresPicker));
+    panel.appendChild(head);
+
+    var cols = _hmEl('div', 'display: flex; gap: 10px; min-height: 0; flex: 1;');
+    cols.className = 'hp-cols';
+    var left = _hmEl('div', 'width: 250px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;');
+    left.className = 'hp-left';
+    var filter = _hmEl('input', _HM_INPUT_CSS + ' flex: none; margin-bottom: 6px;');
+    filter.type = 'text'; filter.id = 'hp-filter'; filter.placeholder = 'Filter runs…';
+    var runsBox = _hmEl('div', 'overflow-y: auto; border: 1px solid #333; border-radius: 4px; background: #181818; max-height: 60vh;');
+    runsBox.id = 'hp-runs';
+    left.appendChild(filter); left.appendChild(runsBox);
+    var right = _hmEl('div', 'flex: 1; min-width: 0; overflow-y: auto; max-height: 66vh;');
+    right.id = 'hp-setups';
+    right.className = 'hp-right';
+    cols.appendChild(left); cols.appendChild(right);
+    panel.appendChild(cols);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+
+    p.onKey = function(e) {
+        if (e.key !== 'Escape') return;
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();   // the page's own Escape hotkeys must not see it
+        _closeHiresPicker();
+    };
+    document.addEventListener('keydown', p.onKey, true);
+
+    function drawRuns() {
+        runsBox.textContent = '';
+        var shown = hiresRunsForPicker(p.runs, current, filter.value);
+        if (!shown.length) runsBox.appendChild(_hmEl('div', 'padding: 8px; color: #777;', p.runs.length ? 'No run matches the filter' : 'No runs found'));
+        shown.forEach(function(s) {
+            var row = _hmEl('div', 'padding: 6px 8px; cursor: pointer; border-bottom: 1px solid #262626;' + (s.name === p.selected ? ' background: #2c2540;' : ''));
+            row.className = 'hp-run';
+            row.setAttribute('data-run', s.name);
+            row.appendChild(_hmEl('div', 'color: #ddd; word-break: break-all;', s.name));
+            var sub = [];
+            if (s.item_count !== null && s.item_count !== undefined) sub.push(s.item_count + ' img');
+            var info = _hmEl('div', 'font-size: 10px; color: #888;', sub.join(' · '));
+            if (s.name === current) {
+                info.appendChild(_hmEl('span', 'margin-left: 6px; color: #8fdc8f; font-weight: bold;', 'this session'));
+            }
+            row.appendChild(info);
+            row.onclick = function() { selectRun(s.name); };
+            runsBox.appendChild(row);
+        });
+    }
+
+    function drawSetups(data, runName) {
+        right.textContent = '';
+        var setups = (data && Array.isArray(data.setups)) ? data.setups : [];
+        if (!setups.length) { right.appendChild(_hmEl('div', 'padding: 8px; color: #777;', 'No rendered images in this run')); return; }
+        setups.forEach(function(s) {
+            var row = _hmEl('div', 'display: flex; gap: 8px; align-items: center; padding: 6px; border: 1px solid #333; border-radius: 4px; margin-bottom: 6px; background: #232323;');
+            row.className = 'hp-setup';
+            row.setAttribute('data-setup', String(s.id));
+            var isCkpt = !s.model_type || s.model_type === 'checkpoint';
+            if (!isCkpt) row.style.opacity = '0.55';
+            var thumb = _hmEl('img', 'width: 48px; height: 48px; object-fit: cover; border-radius: 3px; background: #111; flex-shrink: 0;');
+            thumb.alt = '';
+            if (s.example_file) thumb.src = s.example_file;
+            row.appendChild(thumb);
+            var info = _hmEl('div', 'flex: 1; min-width: 0;');
+            var title = _hmEl('div', 'color: #fff; font-weight: bold; word-break: break-all;', hiresModelShortName(s.model));
+            title.title = String(s.model || '');
+            info.appendChild(title);
+            var lora = hiresLoraShort(s.lora);
+            if (lora) info.appendChild(_hmEl('div', 'font-size: 10px; color: #cc99ff; word-break: break-all;', 'LoRA: ' + lora));
+            info.appendChild(_hmEl('div', 'font-size: 10px; color: #999;', hiresSettingsLine(s)));
+            var badges = _hmEl('div', 'margin-top: 2px; font-size: 10px;');
+            if (s.favorites) badges.appendChild(_hmEl('span', 'color: #ffcc00; margin-right: 8px;', '★ ' + s.favorites + ' fav'));
+            badges.appendChild(_hmEl('span', 'color: #888;', (s.images || 0) + ' img'));
+            if (!isCkpt) badges.appendChild(_hmEl('span', 'color: #ffaa55; margin-left: 8px;', 'Only checkpoints can be the HiRes model'));
+            info.appendChild(badges);
+            row.appendChild(info);
+            var use = _upmButton(null, 'Use', _UPM_BTN + 'background: var(--accent); color: #000; font-weight: bold;', function() {
+                var h = hiresModelFromSetup(s, runName);
+                var cb = p.onPick;
+                _closeHiresPicker();
+                if (cb) cb(h);
+            });
+            use.setAttribute('data-act', 'hp-use');
+            use.disabled = !isCkpt;
+            if (!isCkpt) use.style.opacity = '0.4';
+            row.appendChild(use);
+            right.appendChild(row);
+        });
+        if (data.truncated) right.appendChild(_hmEl('div', 'font-size: 10px; color: #888;', 'Showing ' + setups.length + ' of ' + (data.total || '?') + ' setups'));
+    }
+
+    function selectRun(name) {
+        p.selected = name;
+        drawRuns();
+        var mySeq = ++_hmPickerSeq;
+        right.textContent = '';
+        right.appendChild(_hmEl('div', 'padding: 8px; color: #888;', 'Loading ' + name + '…'));
+        fetch('/config_tester/session_render_settings?session=' + encodeURIComponent(name)).then(function(r) {
+            return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, status: r.status, json: j }; });
+        }).then(function(res) {
+            if (_hmPicker !== p || mySeq !== _hmPickerSeq) return;       // closed, or a newer run was chosen meanwhile
+            if (!res.ok) {
+                right.textContent = '';
+                right.appendChild(_hmEl('div', 'padding: 8px; color: #ff6666;', 'Could not read this run: ' + ((res.json && res.json.error) || ('HTTP ' + res.status))));
+                return;
+            }
+            drawSetups(res.json, name);
+        }).catch(function(e) {
+            if (_hmPicker !== p || mySeq !== _hmPickerSeq) return;
+            right.textContent = '';
+            right.appendChild(_hmEl('div', 'padding: 8px; color: #ff6666;', 'Could not read this run: ' + e));
+        });
+    }
+
+    filter.oninput = drawRuns;
+    runsBox.appendChild(_hmEl('div', 'padding: 8px; color: #888;', 'Loading runs…'));
+    fetch('/config_tester/list_sessions').then(function(r) { return r.ok ? r.json() : []; }).catch(function() { return []; }).then(function(list) {
+        if (_hmPicker !== p) return;
+        p.runs = Array.isArray(list) ? list.filter(function(s) { return s && typeof s.name === 'string'; }) : [];
+        if (!p.runs.some(function(s) { return s.name === current; })) p.runs.unshift({ name: current, item_count: null });
+        drawRuns();
+        selectRun(current);
+    });
+    filter.focus();
+}
+
+// ============================================================================
 // PIPELINE EDITOR — Full pipeline/step UI, reusable component
 // Mirrors the Builder UI's renderPipelines() in conf-builder-config-management.js
 // ============================================================================
@@ -418,13 +737,16 @@ function renderPipelineEditor(container, config, modelList, callbacks) {
     hiresDiv.appendChild(hiresOpts);
     container.appendChild(hiresDiv);
 
-    // --- Pipelines ---
-    var pipelinesContainer = document.createElement('div');
-
     function reRender() {
         renderPipelineEditor(container, config, modelList, callbacks);
         if (callbacks.onRender) callbacks.onRender();   // marks / validation must be re-applied to the NEW DOM
     }
+
+    // --- HiRes model section (different checkpoint for the HiRes passes) ---
+    container.appendChild(_renderHiresModelSection(config, callbacks, reRender));
+
+    // --- Pipelines ---
+    var pipelinesContainer = document.createElement('div');
 
     config.pipelines.forEach(function(pipeline, pipeIdx) {
         var pipeCard = document.createElement('div');
@@ -1009,6 +1331,11 @@ function _refreshUpscaleModalState() {
         if (!m) return;
         var card = modal.querySelector('[data-pipe="' + m[1] + '"][data-step="' + m[2] + '"]');
         var el = card ? card.querySelector('[data-field="' + e.field + '"]') : null;
+        if (el) el.classList.add('upm-invalid');
+    });
+    res.errors.forEach(function(e) {   // job-level errors (path ""): the HiRes model fields
+        if (e.path !== '' || e.field.indexOf('hires_model.') !== 0) return;
+        var el = modal.querySelector('[data-field="' + e.field + '"]');
         if (el) el.classList.add('upm-invalid');
     });
     var list = document.getElementById('upscale-validation');
