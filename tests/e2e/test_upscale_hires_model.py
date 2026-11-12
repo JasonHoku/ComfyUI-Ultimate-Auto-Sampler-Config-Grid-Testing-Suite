@@ -268,7 +268,8 @@ def test_picker_lists_runs_and_setups_and_use_fills_everything(dashboard):
     assert m.start_bodies[0]["upscale_config"]["hires_model"] == {
         "enabled": True, "model": CKPT, "model_type": "checkpoint", "text_encoders": [], "clip_type": "stable_diffusion", "gguf_options": None,
         "vae": VAE, "lora": "a.safetensors:0.8:0.8", "sampler": "euler_ancestral",
-        "scheduler": "normal", "cfg": 5, "clip_skip": -2, "steps": 30, "source": "Sexy-IL-mon2 · damnIllustriousPony"}
+        "scheduler": "normal", "cfg": 5, "clip_skip": -2, "steps": 30, "source": "Sexy-IL-mon2 · damnIllustriousPony",
+        "edit_prompt": ""}
 
     # typing over a field forgets the "from" line (it no longer describes the settings)... after the job ends
     m.status_seq = [{"status": "complete", "completed": 1, "total": 1, "outputs": 1, "current_step": "", "error": None}]
@@ -468,4 +469,23 @@ def test_use_on_a_diffusion_setup_fills_type_encoders_and_steps_and_needs_a_vae(
     _hm_field(d, "vae").select_option(VAE)
     expect(_hm_field(d, "vae")).not_to_have_class(re.compile(r"upm-invalid"))
     expect(d.page.locator("#upscale-start-btn")).to_be_enabled()
+
+
+def test_h3_image_type_fills_its_defaults_and_shows_the_edit_prompt(dashboard):
+    d = dashboard
+    HiresMock(d, presets=[])
+    _fresh(d)
+    _open(d)
+    _enable(d)
+    expect(_hm_field(d, "edit_prompt")).to_have_count(0)
+    _hm_field(d, "model_type").select_option("minimax_h3_image")
+    hm = _hm(d)
+    assert hm["model_type"] == "minimax_h3_image" and hm["clip_type"] == "minimax"
+    assert (hm["sampler"], hm["scheduler"], hm["cfg"], hm["steps"]) == ("euler", "simple", 1, 6)
+    assert "<Picture 1>" in hm["edit_prompt"]
+    ta = _hm_field(d, "edit_prompt")
+    expect(ta).to_be_visible()
+    ta.fill("make <Picture 1> sharper")
+    ta.dispatch_event("change")
+    assert _hm(d)["edit_prompt"] == "make <Picture 1> sharper"
 

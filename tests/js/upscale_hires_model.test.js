@@ -12,7 +12,8 @@ function fields(r) { return r.errors.map(e => e.field).sort(); }
 
 test('normalize: a missing / partial / garbage hires_model becomes the disabled defaults', () => {
     const def = { enabled: false, model: '', model_type: 'checkpoint', text_encoders: [], clip_type: '', gguf_options: null,
-                  vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, steps: null, source: '' };
+                  vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, steps: null, source: '',
+                  edit_prompt: '' };
     assert.deepStrictEqual(E.normalizeUpscaleConfig({ pipelines: [] }).hires_model, def);
     assert.deepStrictEqual(E.normalizeUpscaleConfig(null).hires_model, def);
     assert.deepStrictEqual(E.normalizeUpscaleConfig({ hires_model: 'nope' }).hires_model, def);
@@ -158,7 +159,7 @@ test('hiresModelFromSetup: fills every field, enables, builds the source label',
     const h = E.hiresModelFromSetup({ model: 'XL/dmd.safetensors', lora: 'a:0.8:0.8', vae: 'sdxl.vae.safetensors', sampler: 'euler', scheduler: 'karras', cfg: 5.5, clip_skip: -2 }, 'Run A');
     assert.deepStrictEqual(h, { enabled: true, model: 'XL/dmd.safetensors', model_type: 'checkpoint', text_encoders: [], clip_type: '',
         gguf_options: null, vae: 'sdxl.vae.safetensors', lora: 'a:0.8:0.8',
-        sampler: 'euler', scheduler: 'karras', cfg: 5.5, clip_skip: -2, steps: null, source: 'Run A · dmd' });
+        sampler: 'euler', scheduler: 'karras', cfg: 5.5, clip_skip: -2, steps: null, source: 'Run A · dmd', edit_prompt: '' });
     const f = E.hiresModelFromSetup({ model: 'MOSS/x.safetensors', model_type: 'diffusion_model', text_encoders: ['qwen.safetensors'],
         clip_type: 'moss_image', vae: 'flux2-vae.safetensors', lora: 'None', sampler: 'er_sde', scheduler: 'beta', steps: 10, cfg: 1.0, clip_skip: 0 }, 'MOSS');
     assert.strictEqual(f.model_type, 'diffusion_model');
@@ -185,3 +186,18 @@ test('hiresRunsForPicker: filter, current session first, the rest keep their ord
     assert.deepStrictEqual(E.hiresRunsForPicker(s, 'old sexy', 'sexy').map(x => x.name), ['old sexy', 'mid-Sexy']);
     assert.deepStrictEqual(E.hiresRunsForPicker(null, 'x', ''), []);
 });
+
+test('validate: an H3 Image edit model needs an edit prompt, encoders, a VAE and HiRes only / SeedVR2 steps', () => {
+    const h3 = (kw) => Object.assign({ enabled: true, model: 'minimax_h3_image_pruned_bf16.safetensors', model_type: 'minimax_h3_image',
+        text_encoders: ['minimax/qwen3vl.safetensors'], clip_type: 'minimax', vae: 'h3vae.safetensors', edit_prompt: 'sharpen <Picture 1>' }, kw || {});
+    assert.strictEqual(E.validateUpscaleConfig(cfgWith(h3())).ok, true);
+    assert.deepStrictEqual(fields(E.validateUpscaleConfig(cfgWith(h3({ edit_prompt: ' ' })))), ['hires_model.edit_prompt']);
+    assert.deepStrictEqual(fields(E.validateUpscaleConfig(cfgWith(h3({ vae: 'Default' })))), ['hires_model.vae']);
+    assert.deepStrictEqual(fields(E.validateUpscaleConfig(cfgWith(h3({ text_encoders: [] })))), ['hires_model.text_encoders']);
+    const r = E.validateUpscaleConfig(cfgWith(h3(), [{ mode: 'hires_only' }, { mode: 'florence2_hires', florence2: { text_input: 'face' } }]));
+    assert.deepStrictEqual(r.errors.map(e => [e.path, e.field]), [['p0.s1', 'mode']]);
+    assert.strictEqual(E.validateUpscaleConfig(cfgWith(h3({ enabled: false, edit_prompt: '' }))).ok, true);
+    assert.strictEqual(E.normalizeUpscaleConfig({ hires_model: h3() }).hires_model.edit_prompt, 'sharpen <Picture 1>');
+    assert.strictEqual(E.hiresModelTypeLabel('minimax_h3_image'), 'H3 Image edit');
+});
+

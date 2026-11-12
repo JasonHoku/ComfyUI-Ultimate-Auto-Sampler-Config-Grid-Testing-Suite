@@ -113,7 +113,8 @@ function _ensureUpscaleStepFields(step) {
 // "" / null mean "keep each image's own value". Old presets have no hires_model: they are disabled.
 function _defaultHiresModel() {
     return { enabled: false, model: '', model_type: 'checkpoint', text_encoders: [], clip_type: '', gguf_options: null,
-             vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, steps: null, source: '' };
+             vae: '', lora: 'None', sampler: '', scheduler: '', cfg: null, clip_skip: null, steps: null, source: '',
+             edit_prompt: '' };
 }
 
 // Always a complete, detached hires_model object. Numbers stay as given (even a bad one) so validation can flag it.
@@ -140,6 +141,7 @@ function _normalizeHiresModel(h) {
     d.cfg = numOrNull(h.cfg);
     d.clip_skip = numOrNull(h.clip_skip);
     d.source = str(h.source, '');
+    d.edit_prompt = str(h.edit_prompt, '');
     return d;
 }
 
@@ -190,7 +192,10 @@ function _upNumList(v) {
 function _upIsInt(n) { return n !== null && Math.floor(n) === n; }
 
 var _HIRES_MODES = ['hires_only', 'model_then_hires', 'florence2_hires'];
-var _HIRES_MODEL_TYPES = ['checkpoint', 'diffusion_model', 'gguf'];
+var _HIRES_MODEL_TYPES = ['checkpoint', 'diffusion_model', 'gguf', 'minimax_h3_image'];
+// reference-edit models build a new picture from the image (<Picture 1>) + an edit prompt (twin of upscale_runner)
+var _REFERENCE_EDIT_TYPES = ['minimax_h3_image'];
+var _REFERENCE_EDIT_MODES = ['hires_only', 'seedvr2'];
 
 // "None"/"" or "name:m:c + name2:m" (strengths optional, numeric when present)
 function _validLoraStack(s) {
@@ -313,6 +318,18 @@ function validateUpscaleConfig(cfg, opts) {
             var hst = _upNum(hm.steps);
             if (hst === null || !_upIsInt(hst) || hst < 1 || hst > 150) err('', 'hires_model.steps', 'HiRes steps must be a whole number from 1 to 150');
         }
+        if (_REFERENCE_EDIT_TYPES.indexOf(mt) >= 0) {
+            if (!String(hm.edit_prompt || '').trim()) err('', 'hires_model.edit_prompt', 'Write the edit prompt (the image is <Picture 1>)');
+            c.pipelines.forEach(function(pipe, pi) {
+                if (pipe.active === false) return;
+                pipe.steps.forEach(function(s, si) {
+                    if (s.active === false) return;
+                    if (_REFERENCE_EDIT_MODES.indexOf(s.mode || 'hires_only') < 0) {
+                        err('p' + pi + '.s' + si, 'mode', 'An H3 Image edit model runs HiRes only (or SeedVR2) steps');
+                    }
+                });
+            });
+        }
         var anyHires = c.pipelines.some(function(pipe) {
             return pipe.active !== false && pipe.steps.some(function(s) {
                 return s.active !== false && _HIRES_MODES.indexOf(s.mode) >= 0;
@@ -374,6 +391,7 @@ function presetFromConfig(name, cfg) {
 function hiresModelTypeLabel(t) {
     if (t === 'diffusion_model') return 'diffusion model';
     if (t === 'gguf') return 'GGUF';
+    if (t === 'minimax_h3_image') return 'H3 Image edit';
     return '';
 }
 

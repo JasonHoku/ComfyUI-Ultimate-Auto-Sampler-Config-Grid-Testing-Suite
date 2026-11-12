@@ -141,7 +141,7 @@ def test_hires_override_normalizes():
                                                sampler=" euler ", cfg="6.5", clip_skip="-2")})
     assert o == {"model": "m.safetensors", "vae": "", "lora": "None", "sampler": "euler", "scheduler": "",
                  "cfg": 6.5, "clip_skip": -2, "model_type": "checkpoint", "text_encoders": [], "clip_type": "",
-                 "gguf_options": None, "steps": None}
+                 "gguf_options": None, "steps": None, "reference_edit": False, "edit_prompt": ""}
     o = ur._hires_override({"hires_model": _hm(vae="x.vae", lora="a:1:1+b:0.5:0.5", cfg="", clip_skip=None)})
     assert o["vae"] == "x.vae" and o["lora"] == "a:1:1 + b:0.5:0.5" and o["cfg"] is None and o["clip_skip"] is None
     assert ur._hires_override({"hires_model": _hm(clip_skip=0)})["clip_skip"] == 0   # 0 = "none", still an override
@@ -637,4 +637,104 @@ def test_diffusion_override_with_a_missing_model_or_encoder_is_a_job_error(monke
     rig.existing["diffusion_models"] = {"MOSS/x.safetensors"}
     job, _ = rig.run(_cfg(_dm(), steps=_STEPS))
     assert job["status"] == "error" and "qwen.safetensors" in job["error"]
+
+
+# --------------------------------------------------------------------------- MiniMax H3 Image reference edit
+
+def _h3(**kw):
+    base = _hm(model="minimax_h3_image_pruned_bf16.safetensors", model_type="minimax_h3_image",
+               text_encoders=["minimax/qwen3vl.safetensors"], clip_type="", vae="h3vae.safetensors",
+               sampler="euler", scheduler="simple", cfg=1, steps=6,
+               edit_prompt="sharpen <Picture 1>, keep the pose. {prompt}")
+    base.update(kw)
+    return base
+
+
+def test_h3_edit_needs_a_prompt_encoders_a_vae_and_hires_only_steps():
+    assert _fields(_cfg(_h3()))[0] == []
+    assert _fields(_cfg(_h3(edit_prompt="  ")))[0] == ["hires_model.edit_prompt"]
+    assert _fields(_cfg(_h3(text_encoders=[])))[0] == ["hires_model.text_encoders"]
+    assert _fields(_cfg(_h3(vae="Default")))[0] == ["hires_model.vae"]
+    seedvr = {"mode": "seedvr2", "seedvr2": {"dit_model": "d.safetensors"}}
+    assert _fields(_cfg(_h3(), steps=[{"mode": "hires_only"}, seedvr]))[0] == []
+    errs = _fields(_cfg(_h3(), steps=[{"mode": "hires_only"}, {"mode": "model_then_hires", "upscale_models": ["4x.pth"]}]))[2]
+    assert [(e["path"], e["field"]) for e in errs] == [("p0.s1", "mode")]
+    # switched off, or another model type: no edit rules
+    assert _fields(_cfg(_h3(enabled=False, edit_prompt="")))[0] == []
+    assert _fields(_cfg(_dm(edit_prompt=""), steps=[{"mode": "model_then_hires", "upscale_models": ["4x.pth"]}]))[0] == []
+
+
+def test_h3_edit_override_is_normalized_and_tagged():
+    o = ur._hires_override({"hires_model": _h3()})
+    assert o["reference_edit"] is True and o["model_type"] == "minimax_h3_image"
+    assert o["edit_prompt"] == "sharpen <Picture 1>, keep the pose. {prompt}"
+    tagged = ur._tag_hires_output({}, o)
+    assert tagged["upscale_hires_model_type"] == "minimax_h3_image"
+    assert tagged["upscale_hires_edit_prompt"] == o["edit_prompt"]
+    assert ur._hires_override({"hires_model": _dm()})["reference_edit"] is False
+    assert "upscale_hires_edit_prompt" not in ur._tag_hires_output({}, ur._hires_override({"hires_model": _dm(edit_prompt="x")}))
+
+
+def test_reference_canvas_and_prompt_helpers():
+    assert ur._reference_canvas(832, 1216, 2) == (1664, 2432)          # about 4 MP
+    assert ur._reference_canvas(832, 1216, 1.5) == (1248, 1824)
+    assert ur._reference_canvas(10, 10, 1) == (32, 32)
+    o = ur._hires_override({"hires_model": _h3()})
+    assert ur._edit_prompt_for(o, {"positive": "a cat"}) == "sharpen <Picture 1>, keep the pose. a cat"
+    assert ur._edit_prompt_for(o, {}) == "sharpen <Picture 1>, keep the pose. "
+
+
+def _h3_rig(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch, tmp_path)
+    rig.existing["diffusion_models"] = {"minimax_h3_image_pruned_bf16.safetensors"}
+    rig.existing["text_encoders"] = {"minimax/qwen3vl.safetensors"}
+    rig.existing["vae"].add("h3vae.safetensors")
+    rig.load_calls, rig.edit_calls = [], []
+
+    def fake_diffusion(**kw):
+        rig.load_calls.append(kw)
+        return _Patcher(kw["model_name"]), "h3clip", None
+    monkeypatch.setattr(ur, "load_diffusion_model_and_clip", fake_diffusion)
+
+    def fake_edit(model, clip, vae, ref_pil, prompt, width, height, seed, steps, cfg, sampler, scheduler):
+        from PIL import Image
+        rig.edit_calls.append({"ref": ref_pil.size, "prompt": prompt, "size": (width, height), "seed": seed,
+                               "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": scheduler,
+                               "clip": clip, "vae": vae.tag, "model": model.name})
+        return Image.new("RGB", (width, height)), 0.5
+    monkeypatch.setattr(ur, "_h3_reference_edit", fake_edit)
+    return rig
+
+
+def test_h3_edit_job_loads_the_diffusion_model_and_edits_from_the_picture(monkeypatch, tmp_path):
+    rig = _h3_rig(monkeypatch, tmp_path)
+    job, manifest = rig.run(_cfg(_h3(), steps=[{"mode": "hires_only", "upscale_ratios": "2", "hires_denoise": "0.3, 0.5"}]))
+    assert job["status"] == "complete", job["error"]
+    assert rig.ckpt_calls == [] and rig.upscale_calls == []
+    assert rig.encode_calls == []                                   # no session prompt encode
+    call = rig.load_calls[0]
+    assert call["model_type"] == "diffusion_model" and call["clip_type_str"] == "minimax"
+    assert call["text_encoder_paths"] == ["minimax/qwen3vl.safetensors"]
+    assert rig.vae_calls == ["h3vae.safetensors"]
+    assert len(rig.edit_calls) == 1                                 # several denoise values: an edit runs once
+    e = rig.edit_calls[0]
+    assert e["ref"] == (64, 64) and e["size"] == (128, 128)
+    assert e["prompt"] == "sharpen <Picture 1>, keep the pose. p"
+    assert (e["seed"], e["steps"], e["cfg"], e["sampler"], e["scheduler"]) == (777, 6, 1.0, "euler", "simple")
+    assert e["vae"] == "explicit" and e["clip"] == "h3clip"
+    out = manifest["items"][0]
+    assert out["upscaled"] and (out["width"], out["height"]) == (128, 128) and out["upscale_denoise"] == 1.0
+    assert out["upscale_hires_model_type"] == "minimax_h3_image" and out["upscale_hires_edit_prompt"]
+
+
+def test_h3_edit_chained_steps_edit_the_previous_result_and_step_steps_win(monkeypatch, tmp_path):
+    rig = _h3_rig(monkeypatch, tmp_path)
+    steps = [{"mode": "hires_only", "upscale_ratios": "2", "hires_steps": 0},
+             {"mode": "hires_only", "upscale_ratios": "1.5", "hires_steps": 9}]
+    job, manifest = rig.run(_cfg(_h3(), steps=steps))
+    assert job["status"] == "complete", job["error"]
+    assert [c["ref"] for c in rig.edit_calls] == [(64, 64), (128, 128)]
+    assert [c["size"] for c in rig.edit_calls] == [(128, 128), (192, 192)]
+    assert [c["steps"] for c in rig.edit_calls] == [6, 9]
+    assert len([i for i in manifest["items"] if i.get("upscaled")]) == 1
 

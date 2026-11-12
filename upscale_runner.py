@@ -43,7 +43,12 @@ ALREADY_RUNNING_MSG = "An upscale job is already running for this session"
 _ACTIVE_STATES = ("running", "cancelling")
 _VALID_MODES = ("hires_only", "model_only", "model_then_hires", "seedvr2", "florence2_hires")
 _HIRES_MODES = ("hires_only", "model_then_hires", "florence2_hires")   # modes with a HiRes sampling pass
-_HIRES_MODEL_TYPES = ("checkpoint", "diffusion_model", "gguf")          # what a HiRes model override can load
+_HIRES_MODEL_TYPES = ("checkpoint", "diffusion_model", "gguf", "minimax_h3_image")   # what a HiRes model override can load
+# Reference-edit models: the HiRes pass does not re-noise the image's latent, it builds a new picture from the
+# image (shown to the model as <Picture 1>) and an edit prompt, sampled from an empty latent at denoise 1.
+_REFERENCE_EDIT_TYPES = ("minimax_h3_image",)
+_REFERENCE_EDIT_MODES = ("hires_only", "seedvr2")    # step modes that can run with a reference-edit model
+_H3_CANVAS_MULTIPLE = 32
 
 
 class UpscaleCancelled(Exception):
@@ -246,6 +251,18 @@ def _validate_upscale(cfg):
             n = _num(v)
             if not _is_int(n) or n < 1 or n > 150:
                 err("", "hires_model.steps", "HiRes steps must be a whole number from 1 to 150")
+        if mt in _REFERENCE_EDIT_TYPES:
+            if not str(hm.get("edit_prompt") or "").strip():
+                err("", "hires_model.edit_prompt", "Write the edit prompt (the image is <Picture 1>)")
+            for pi, pipe in enumerate(cfg.get("pipelines") or []):
+                if not isinstance(pipe, dict) or pipe.get("active", True) is False:
+                    continue
+                steps = pipe.get("steps")
+                for si, step in enumerate(steps if isinstance(steps, list) else []):
+                    if not isinstance(step, dict) or step.get("active", True) is False:
+                        continue
+                    if (step.get("mode") or "hires_only") not in _REFERENCE_EDIT_MODES:
+                        err(f"p{pi}.s{si}", "mode", "An H3 Image edit model runs HiRes only (or SeedVR2) steps")
         if enabled and not _any_hires_step(cfg):
             warn("", "hires_model.enabled", "HiRes model is set but no step runs a HiRes pass")
     return errors, warnings
@@ -311,6 +328,8 @@ def _hires_override(upscale_config):
     return {
         "model": model, "vae": vae, "lora": lora,
         "model_type": model_type,
+        "reference_edit": model_type in _REFERENCE_EDIT_TYPES,
+        "edit_prompt": str(hm.get("edit_prompt") or "").strip(),
         "text_encoders": [t.strip() for t in tes if isinstance(t, str) and t.strip()] if isinstance(tes, list) else [],
         "clip_type": str(hm.get("clip_type") or "").strip(),
         "gguf_options": gguf if isinstance(gguf, dict) else None,
@@ -354,6 +373,8 @@ def _tag_hires_output(meta, override):
             meta["upscale_hires_text_encoders"] = list(override["text_encoders"])
     if override.get("steps"):
         meta["upscale_hires_steps"] = override["steps"]
+    if override.get("reference_edit") and override.get("edit_prompt"):
+        meta["upscale_hires_edit_prompt"] = override["edit_prompt"]
     if override.get("lora") and override["lora"] != "None":
         meta["upscale_hires_lora"] = override["lora"]
     if override.get("vae"):
@@ -366,6 +387,39 @@ def _tag_hires_output(meta, override):
     if override.get("clip_skip") is not None:
         meta["upscale_hires_clip_skip"] = override["clip_skip"]
     return meta
+
+
+def _reference_canvas(width, height, ratio, multiple=_H3_CANVAS_MULTIPLE):
+    """(w, h) of a reference-edit output: the source scaled by ratio, each side rounded to the canvas multiple."""
+    w = max(multiple, int(round(width * ratio / multiple)) * multiple)
+    h = max(multiple, int(round(height * ratio / multiple)) * multiple)
+    return w, h
+
+
+def _edit_prompt_for(override, item):
+    """The override's edit prompt with {prompt} replaced by the image's own positive prompt."""
+    return override.get("edit_prompt", "").replace("{prompt}", str(item.get("positive") or ""))
+
+
+def _h3_reference_edit(model, clip, vae, ref_pil, prompt, width, height, seed, steps, cfg, sampler, scheduler):
+    """MiniMax H3 Image edit of ref_pil (= <Picture 1>): conditioning node -> KSampler (zeroed negative,
+    denoise 1) -> VAE decode. -> (PIL image, seconds)."""
+    import nodes
+    from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageConditioning
+    t0 = time.time()
+    ref = torch.from_numpy(np.array(ref_pil.convert("RGB")).astype(np.float32) / 255.0).unsqueeze(0)
+    out = MiniMaxH3ImageConditioning.execute(clip=clip, prompt=prompt, width=int(width), height=int(height),
+                                             vae=vae, images={"image_1": ref})
+    res = getattr(out, "args", None) or getattr(out, "result", None) or out
+    positive, latent = res[0], res[1]
+    negative = nodes.ConditioningZeroOut().zero_out(positive)[0]
+    samples = nodes.common_ksampler(model, int(seed), int(steps), float(cfg), sampler, scheduler,
+                                    positive, negative, latent, denoise=1.0)[0]
+    images = vae.decode(samples["samples"])
+    if images.dim() == 5:
+        images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
+    arr = (images[0].clamp(0, 1).float().cpu().numpy() * 255.0).round().astype(np.uint8)
+    return PILImage.fromarray(arr), time.time() - t0
 
 
 def validate_upscale_config(cfg):
@@ -717,9 +771,9 @@ def _run_upscale_thread(job, target_items, upscale_config, meta, manifest_data, 
         if override and override["model_type"] != "checkpoint":
             loaded_model, loaded_clip, loaded_vae = load_diffusion_model_and_clip(
                 model_name=model_name,
-                model_type=override["model_type"],
+                model_type="diffusion_model" if override["reference_edit"] else override["model_type"],
                 text_encoder_paths=list(override["text_encoders"]),
-                clip_type_str=override["clip_type"] or "stable_diffusion",
+                clip_type_str=override["clip_type"] or ("minimax" if override["reference_edit"] else "stable_diffusion"),
                 gguf_options=override["gguf_options"],
                 use_remote_vae=False,
             )
@@ -879,13 +933,18 @@ def _upscale_one_item(ctx, item, produced):
         print(f"[DashboardUpscale] ⚠️ File not found: {filename}, skipping")
         return
 
-    # Load image and VAE-encode to latent
+    reference_edit = bool(override and override.get("reference_edit"))
+
+    # Load image and VAE-encode to latent (a reference edit hands the picture itself to the model)
     try:
         pil_image = PILImage.open(image_path).convert("RGB")
-        img_array = np.array(pil_image).astype(np.float32) / 255.0
-        img_tensor = torch.from_numpy(img_array).unsqueeze(0)
-        encoded = loaded_vae.encode(img_tensor[:, :, :, :3])
-        result_latent = {"samples": encoded}
+        if reference_edit:
+            result_latent = None
+        else:
+            img_array = np.array(pil_image).astype(np.float32) / 255.0
+            img_tensor = torch.from_numpy(img_array).unsqueeze(0)
+            encoded = loaded_vae.encode(img_tensor[:, :, :, :3])
+            result_latent = {"samples": encoded}
     except Exception as e:
         print(f"[DashboardUpscale] ⚠️ Failed to load/encode {filename}: {e}")
         return
@@ -895,17 +954,22 @@ def _upscale_one_item(ctx, item, produced):
     neg_prompt = item.get("negative", meta.get("negative", ""))
     clip_skip = eff_item.get("clip_skip", 0)
 
-    # One encoder load for the pair (ComfyUI re-prepares the TE on every encode otherwise)
-    final_positive, final_negative = encode_pair_cached(
-        patched_clip, conditioning_cache, pos_prompt, neg_prompt, clip_skip
-    )
+    # One encoder load for the pair (ComfyUI re-prepares the TE on every encode otherwise).
+    # A reference edit encodes its own edit prompt together with the picture, per pass.
+    if reference_edit:
+        final_positive = final_negative = None
+    else:
+        final_positive, final_negative = encode_pair_cached(
+            patched_clip, conditioning_cache, pos_prompt, neg_prompt, clip_skip
+        )
 
     # HiRes prompt adjustment
     hires_positive_cond = final_positive
     hires_prompt_active = False
     hires_prompt_behavior_rt = ""
     hires_prompt_text_rt = ""
-    if upscale_config.get("hires_prompt_adjust") and upscale_config.get("hires_prompt_text", "").strip():
+    if (not reference_edit and upscale_config.get("hires_prompt_adjust")
+            and upscale_config.get("hires_prompt_text", "").strip()):
         hires_prompt_behavior_rt = upscale_config.get("hires_prompt_behavior", "append_end")
         hires_prompt_text_rt = upscale_config["hires_prompt_text"].strip()
         if hires_prompt_behavior_rt == "prepend":
@@ -935,6 +999,7 @@ def _upscale_one_item(ctx, item, produced):
             continue
 
         pipe_latent = result_latent
+        pipe_pil = pil_image          # the picture a reference edit starts from (chained edits use the last one)
         pipe_w_current = pipe_w
         pipe_h_current = pipe_h
 
@@ -1120,6 +1185,8 @@ def _upscale_one_item(ctx, item, produced):
             ratios = [float(r.strip()) for r in raw_ratios.split(",") if r.strip()] or [1.5]
             raw_denoise = str(ucfg.get("hires_denoise", "0.3"))
             denoises = [float(d.strip()) for d in raw_denoise.split(",") if d.strip()] or [0.3]
+            if reference_edit:
+                denoises = [1.0]      # an edit always samples from an empty latent
             models = ucfg.get("upscale_models", []) or [""]
 
             if show_hires and show_model:
@@ -1151,11 +1218,21 @@ def _upscale_one_item(ctx, item, produced):
                     "hires_force_uniform_tiles": ucfg.get("hires_force_uniform_tiles", False)
                 }
 
-                up_positive = hires_positive_cond if (show_hires and hires_prompt_active) else final_positive
-                upscale_result, upscale_duration = upscale_image(
-                    pipe_latent, loaded_vae, patched_model, single_config,
-                    eff_item, up_positive, final_negative, pipe_w_current, pipe_h_current
-                )
+                if reference_edit:
+                    edit_w, edit_h = _reference_canvas(pipe_pil.size[0], pipe_pil.size[1], up_ratio)
+                    hs = _num(ucfg.get("hires_steps", 0))
+                    edit_steps = int(hs) if _is_int(hs) and hs >= 1 else int(eff_item.get("steps") or 20)
+                    upscale_result, upscale_duration = _h3_reference_edit(
+                        patched_model, patched_clip, loaded_vae, pipe_pil, _edit_prompt_for(override, item),
+                        edit_w, edit_h, eff_item.get("seed", 0) or 0, edit_steps, eff_item.get("cfg", 1.0),
+                        eff_item.get("sampler") or "euler", eff_item.get("scheduler") or "simple")
+                    pipe_pil = upscale_result
+                else:
+                    up_positive = hires_positive_cond if (show_hires and hires_prompt_active) else final_positive
+                    upscale_result, upscale_duration = upscale_image(
+                        pipe_latent, loaded_vae, patched_model, single_config,
+                        eff_item, up_positive, final_negative, pipe_w_current, pipe_h_current
+                    )
 
                 is_last_step = step_idx == len(expanded_steps) - 1
                 is_last_combo = combo == combos[-1]

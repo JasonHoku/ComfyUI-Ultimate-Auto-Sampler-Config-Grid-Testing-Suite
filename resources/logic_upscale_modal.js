@@ -400,6 +400,41 @@ function _hmListOptions(blankLabel, list, current) {
     return [{ value: '', label: blankLabel }].concat(items.map(function(x) { return { value: x, label: x }; }));
 }
 
+// H3 Image edit: the settings the model is tuned for, plus its files when they are installed
+function _hmH3Defaults(hm, lists) {
+    function find(list, re) { return (Array.isArray(list) ? list : []).filter(function(x) { return re.test(x); })[0] || ''; }
+    hm.model = find(lists.diffusion_models, /minimax_h3_image/i);
+    var te = find(lists.text_encoders, /qwen3vl.*minimax|minimax.*qwen3vl/i);
+    hm.text_encoders = te ? [te] : [];
+    hm.clip_type = 'minimax';
+    hm.vae = find(lists.vae, /minimax_h3_image_vae/i) || hm.vae;
+    hm.sampler = 'euler'; hm.scheduler = 'simple'; hm.cfg = 1; hm.steps = 6;
+    hm.lora = 'None';
+    if (!String(hm.edit_prompt || '').trim()) {
+        hm.edit_prompt = 'upscale, sharpen to 4k, UHD, hi-res, the <Picture 1> to change it to a high quality photograph. '
+            + 'Keep the same pose, anatomy and composition as <Picture 1>';
+    }
+}
+
+// multi-line text row (blank = "")
+function _hmTextarea(label, current, placeholder, key, onChange) {
+    var row = document.createElement('div');
+    row.style.cssText = 'display: flex; align-items: flex-start; gap: 6px; margin-bottom: 6px;';
+    var lbl = document.createElement('span');
+    lbl.textContent = label;
+    lbl.style.cssText = 'font-size: 11px; color: #999; min-width: 70px; padding-top: 3px;';
+    var ta = document.createElement('textarea');
+    ta.value = current || '';
+    ta.placeholder = placeholder || '';
+    ta.rows = 4;
+    ta.style.cssText = 'flex: 1; background: #1a1a1a; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font-size: 11px; resize: vertical; font-family: inherit;';
+    ta.setAttribute('data-field', key);
+    ta.onchange = function() { onChange(ta.value); };
+    row.appendChild(lbl);
+    row.appendChild(ta);
+    return row;
+}
+
 // number input where blank = null ("the image's own value"); the range is enforced by validation, not clamped
 function _hmOptNumber(label, current, min, max, step, placeholder, key, onChange) {
     var row = document.createElement('div');
@@ -489,13 +524,16 @@ function _renderHiresModelSection(config, callbacks, reRender) {
         { value: 'checkpoint', label: 'Checkpoint' },
         { value: 'diffusion_model', label: 'Diffusion model (separate text encoders + VAE)' },
         { value: 'gguf', label: 'GGUF diffusion model' },
+        { value: 'minimax_h3_image', label: 'MiniMax H3 Image (reference edit)' },
     ], hm.model_type || 'checkpoint', function(v) {
         hm.model_type = v; hm.model = ''; hm.text_encoders = []; hm.clip_type = '';
+        if (v === 'minimax_h3_image') _hmH3Defaults(hm, lists);
         edited();
         reRender();    // the model / text-encoder fields depend on the type
     }, 'hires_model.model_type'));
     var isCkptType = (hm.model_type || 'checkpoint') === 'checkpoint';
     var modelList = isCkptType ? lists.checkpoints : (hm.model_type === 'gguf' ? lists.unet_gguf : lists.diffusion_models);
+    var isEditType = hm.model_type === 'minimax_h3_image';
     body.appendChild(_makeSelect(isCkptType ? 'Checkpoint:' : 'Model:', _hmListOptions(isCkptType ? '-- choose a checkpoint --' : '-- choose a model --', modelList, hm.model), hm.model, function(v) {
         hm.model = v; edited();
     }, 'hires_model.model'));
@@ -514,6 +552,14 @@ function _renderHiresModelSection(config, callbacks, reRender) {
         body.appendChild(_makeSelect('CLIP type:', _hmListOptions('-- choose --', lists.clip_types, hm.clip_type), hm.clip_type, function(v) {
             hm.clip_type = v; edited();
         }, 'hires_model.clip_type'));
+    }
+    if (isEditType) {
+        body.appendChild(_hmTextarea('Edit prompt:', hm.edit_prompt, 'The image is <Picture 1>. {prompt} = its own prompt', 'hires_model.edit_prompt', function(v) {
+            hm.edit_prompt = v; edited();
+        }));
+        var editNote = _hmEl('div', 'font-size: 10px; color: #888; margin: -2px 0 6px 76px;',
+            'Builds a new picture from the image at denoise 1 (the step denoise is ignored). The step ratio sets the size: 2 on 832x1216 = 1664x2432, about 4 MP. Use HiRes only steps.');
+        body.appendChild(editNote);
     }
 
     var loraInputRow = _makeInput('LoRA stack:', hm.lora === 'None' ? '' : hm.lora, 'None  (name:model:clip + name:model:clip)', function(v) {
