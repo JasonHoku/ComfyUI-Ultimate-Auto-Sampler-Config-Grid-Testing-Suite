@@ -407,18 +407,20 @@ def _h3_reference_edit(model, clip, vae, ref_pil, prompt, width, height, seed, s
     import nodes
     from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageConditioning
     t0 = time.time()
-    ref = torch.from_numpy(np.array(ref_pil.convert("RGB")).astype(np.float32) / 255.0).unsqueeze(0)
-    out = MiniMaxH3ImageConditioning.execute(clip=clip, prompt=prompt, width=int(width), height=int(height),
-                                             vae=vae, images={"image_1": ref})
-    res = getattr(out, "args", None) or getattr(out, "result", None) or out
-    positive, latent = res[0], res[1]
-    negative = nodes.ConditioningZeroOut().zero_out(positive)[0]
-    samples = nodes.common_ksampler(model, int(seed), int(steps), float(cfg), sampler, scheduler,
-                                    positive, negative, latent, denoise=1.0)[0]
-    images = vae.decode(samples["samples"])
-    if images.dim() == 5:
-        images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
-    arr = (images[0].clamp(0, 1).float().cpu().numpy() * 255.0).round().astype(np.uint8)
+    # this runs on the upscale thread, outside ComfyUI's executor: no autograd (memory, and decode -> numpy)
+    with torch.inference_mode():
+        ref = torch.from_numpy(np.array(ref_pil.convert("RGB")).astype(np.float32) / 255.0).unsqueeze(0)
+        out = MiniMaxH3ImageConditioning.execute(clip=clip, prompt=prompt, width=int(width), height=int(height),
+                                                 vae=vae, images={"image_1": ref})
+        res = getattr(out, "args", None) or getattr(out, "result", None) or out
+        positive, latent = res[0], res[1]
+        negative = nodes.ConditioningZeroOut().zero_out(positive)[0]
+        samples = nodes.common_ksampler(model, int(seed), int(steps), float(cfg), sampler, scheduler,
+                                        positive, negative, latent, denoise=1.0)[0]
+        images = vae.decode(samples["samples"])
+        if images.dim() == 5:
+            images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
+        arr = (images[0].detach().clamp(0, 1).float().cpu().numpy() * 255.0).round().astype(np.uint8)
     return PILImage.fromarray(arr), time.time() - t0
 
 
