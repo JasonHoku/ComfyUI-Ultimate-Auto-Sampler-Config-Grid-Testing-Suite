@@ -66,6 +66,7 @@ class HiresMock(UpscaleMock):
         self.server_ready = True        # False = a ComfyUI that was not restarted after the update (route missing)
         d.routes["/configbuilder/model_lists"] = lambda r, q, b, qs: self._json(r, {
             "upscale_models": ["4x.safetensors"], "checkpoints": [CKPT, CKPT2], "vae": [VAE],
+            "diffusion_models": ["minimax_h3_image_pruned_bf16.safetensors"],
             "samplers": ["euler", "euler_ancestral", "dpmpp_2m"], "schedulers": ["normal", "karras", "simple"]})
         d.routes["/config_tester/session_render_settings"] = self._settings
         d.routes["/object_info/LoraLoader"] = self._loras
@@ -488,4 +489,26 @@ def test_h3_image_type_fills_its_defaults_and_shows_the_edit_prompt(dashboard):
     ta.fill("make <Picture 1> sharper")
     ta.dispatch_event("change")
     assert _hm(d)["edit_prompt"] == "make <Picture 1> sharper"
+
+
+def test_h3_model_as_plain_diffusion_model_offers_the_reference_edit_switch(dashboard):
+    # "From a previous run" on a text-to-image H3 run copies model_type diffusion_model: that only denoises
+    d = dashboard
+    HiresMock(d, presets=[])
+    _fresh(d)
+    _open(d)
+    _enable(d)
+    _hm_field(d, "model_type").select_option("diffusion_model")
+    sw = d.page.locator("#upscale-hires-h3-switch")
+    expect(sw).to_have_count(0)
+    _hm_field(d, "model").select_option("minimax_h3_image_pruned_bf16.safetensors")
+    _hm_field(d, "lora").fill("minimax/hp.safetensors:1.0")
+    _hm_field(d, "lora").dispatch_event("change")
+    expect(sw).to_be_visible()
+    sw.click()
+    hm = _hm(d)
+    assert hm["model_type"] == "minimax_h3_image" and hm["model"] == "minimax_h3_image_pruned_bf16.safetensors"
+    assert hm["lora"] == "minimax/hp.safetensors:1.0" and hm["clip_type"] == "minimax" and hm["steps"] == 6
+    expect(_hm_field(d, "edit_prompt")).to_be_visible()
+    expect(sw).to_have_count(0)
 

@@ -416,6 +416,32 @@ function _hmH3Defaults(hm, lists) {
     }
 }
 
+// an H3 Image model loaded as a plain diffusion model runs a normal denoise pass (no reference); this happens
+// after "From a previous run" copies a text-to-image H3 run, whose model type is diffusion_model
+function _hmLooksLikeH3Image(hm) {
+    return hm.model_type === 'diffusion_model' && /minimax_h3_image/i.test(String(hm.model || ''));
+}
+
+// hint + one click switch to the reference edit type; keeps the chosen model and LoRAs
+function _hmH3Hint(hm, lists, done) {
+    var wrap = _hmEl('div', 'font-size: 10px; color: #d0a84a; margin: -2px 0 6px 76px;',
+        'This is an H3 Image model: as a diffusion model it only denoises (no reference image). ');
+    var btn = _hmEl('button', 'font-size: 10px; margin-left: 4px; background: #333; color: #cc99ff; border: 1px solid #665599; cursor: pointer;',
+        'Use as reference edit');
+    btn.id = 'upscale-hires-h3-switch';
+    btn.type = 'button';
+    btn.addEventListener('click', function() {
+        var model = hm.model, lora = hm.lora;
+        hm.model_type = 'minimax_h3_image';
+        _hmH3Defaults(hm, lists);
+        hm.model = model;
+        hm.lora = lora || 'None';
+        done();
+    });
+    wrap.appendChild(btn);
+    return wrap;
+}
+
 // multi-line text row (blank = "")
 function _hmTextarea(label, current, placeholder, key, onChange) {
     var row = document.createElement('div');
@@ -536,7 +562,9 @@ function _renderHiresModelSection(config, callbacks, reRender) {
     var isEditType = hm.model_type === 'minimax_h3_image';
     body.appendChild(_makeSelect(isCkptType ? 'Checkpoint:' : 'Model:', _hmListOptions(isCkptType ? '-- choose a checkpoint --' : '-- choose a model --', modelList, hm.model), hm.model, function(v) {
         hm.model = v; edited();
+        if (_hmLooksLikeH3Image(hm)) reRender();   // shows the "use it as a reference edit" hint
     }, 'hires_model.model'));
+    if (_hmLooksLikeH3Image(hm)) body.appendChild(_hmH3Hint(hm, lists, function() { edited(); reRender(); }));
     if (!isCkptType) {
         var teRow = _makeInput('Text encoders:', hm.text_encoders.join(', '), 'comma-separated file names', function(v) {
             hm.text_encoders = v.split(',').map(function(t) { return t.trim(); }).filter(function(t) { return t; });
