@@ -25,7 +25,7 @@ def save_dict_to_json(data_dict, file_path):
         parent_dir = os.path.dirname(file_path)
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
-        with open(file_path, 'w') as json_file:
+        with open(file_path, 'w', encoding='utf-8') as json_file:
             json.dump(data_dict, json_file, indent=4)
             print(f"Data saved to {file_path}")
     except Exception as e:
@@ -35,9 +35,15 @@ def save_dict_to_json(data_dict, file_path):
 def load_json_from_file(file_path):
     """Load JSON data from file"""
     try:
-        with open(file_path, 'r') as json_file:
-            data = json.load(json_file)
-            return data
+        # UTF-8 first: other writers (tags/metadata routes, the browser) save
+        # UTF-8, and a bare open() on Windows decodes as cp1252 and crashes on
+        # it. Fall back to the locale codec for files written that way.
+        try:
+            with open(file_path, 'r', encoding='utf-8-sig') as json_file:
+                return json.load(json_file)
+        except UnicodeDecodeError:
+            with open(file_path, 'r') as json_file:
+                return json.load(json_file)
     except FileNotFoundError:
         print(f"File not found: {file_path}")
         return None

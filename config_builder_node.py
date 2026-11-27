@@ -55,9 +55,15 @@ print = safe_print
 def load_json_from_file(file_path):
     """Load JSON data from file"""
     try:
-        with open(file_path, 'r') as json_file:
-            data = json.load(json_file)
-            return data
+        # UTF-8 first: other writers (tags/metadata routes, the browser) save
+        # UTF-8, and a bare open() on Windows decodes as cp1252 and crashes on
+        # it. Fall back to the locale codec for files written that way.
+        try:
+            with open(file_path, 'r', encoding='utf-8-sig') as json_file:
+                return json.load(json_file)
+        except UnicodeDecodeError:
+            with open(file_path, 'r') as json_file:
+                return json.load(json_file)
     except FileNotFoundError:
         return None
     except json.JSONDecodeError:
@@ -70,7 +76,7 @@ def save_dict_to_json(data_dict, file_path):
     try:
         # Ensure directory exists
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
-        with open(file_path, 'w') as json_file:
+        with open(file_path, 'w', encoding='utf-8') as json_file:
             json.dump(data_dict, json_file, indent=4)
             print(f"[ConfigBuilder] Data saved to {file_path}")
     except Exception as e:
@@ -649,7 +655,14 @@ class UltimateConfigBuilder:
             # first colon) ending in "/", not the whole string, so that
             # "folder/:[a,b]:[c,d]" (folder ref + strength array) is also excluded.
             stackable = [v for s, v in zip(lora_strings, variants) if not s.split(":", 1)[0].endswith("/")]
-            if len(stackable) > 1:
+            # Folder (Individual) refs: each file in the folder runs once ON TOP of the stack.
+            # The runtime expander (config_utils) fans "folder/" out one file per job.
+            folder_refs = [x for s, v in zip(lora_strings, variants) if s.split(":", 1)[0].endswith("/") for x in v]
+            if folder_refs and stackable:
+                stacks = [" + ".join(p) for p in itertools.product(*stackable)]
+                lora_strings = [f"{st} + {fr}" for st in stacks for fr in folder_refs]
+                print(f"[ConfigBuilder] {array_name}: Stack of {len(stackable)} LoRAs + each LoRA from {len(folder_refs)} folder ref(s)")
+            elif len(stackable) > 1:
                 # When combine is true, ONLY return the combined versions: every
                 # combination of the stacked LoRAs' strengths, first LoRA slowest.
                 combos = 1
