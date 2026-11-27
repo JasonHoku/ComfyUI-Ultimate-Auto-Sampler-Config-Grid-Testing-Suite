@@ -302,6 +302,7 @@ def test_dashboard_label_keeps_strength_when_one_lora_is_swept(page, dashboard_k
         const same = buildLabelOverlay(activeData[0]);
         return {sweep, same};
     }""")
-    assert "x:0.60:0.60" in html["sweep"]
-    assert "x:" not in html["same"]
+    # labels render LoRA strengths as their own boxes (PR #27): name, then model / clip
+    assert '<span class="label-lora-name">x</span><span class="label-lora-str">0.60</span><span class="label-lora-str">0.60</span>' in html["sweep"]
+    assert "label-lora" not in html["same"]
     assert d.pageerrors == []

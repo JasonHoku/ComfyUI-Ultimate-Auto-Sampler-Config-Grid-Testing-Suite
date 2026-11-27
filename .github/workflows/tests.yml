@@ -98,7 +98,7 @@ jobs:
       - name: node:test unit tests (tests/js, if present)
         run: |
           if [ -d tests/js ]; then
-            node --test tests/js/
+            node --test tests/js/*.test.js
           else
             echo "tests/js not present, skipping"
           fi

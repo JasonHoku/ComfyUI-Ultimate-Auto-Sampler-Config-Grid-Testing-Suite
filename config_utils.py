@@ -152,6 +152,24 @@ def _manifest_configs(meta):
     return raw if isinstance(raw, list) else []
 
 
+SESSION_PROMPTS_MAX_DEPTH = 900  # far past anything a run writes; below where recursion breaks
+
+
+def _nesting_exceeds(value, limit=SESSION_PROMPTS_MAX_DEPTH):
+    """True when lists/dicts nest deeper than limit. Iterative, so it answers the same on
+    every platform: relying on RecursionError alone does not, because json's C encoder and
+    the stack size differ between Windows and Linux builds."""
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (list, tuple, dict)):
+            if depth > limit:
+                return True
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((child, depth + 1) for child in children)
+    return False
+
+
 def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
     """The prompt sets a previous run recorded, for the Builder's "Load prompts" picker.
 
@@ -232,6 +250,8 @@ def session_prompt_sources(manifest, max_prompts=SESSION_PROMPTS_MAX):
     for position, conf in enumerate(configs, 1):
         if not isinstance(conf, dict):
             continue
+        if _nesting_exceeds(conf.get("positive")) or _nesting_exceeds(conf.get("negative")):
+            continue  # nested absurdly deep: not something a run produced, skip this config only
         groups = _prompt_groups_from_positive(conf.get("positive"))
         if not groups:
             node_inputs_used = True  # this config ran on the Generator node's own prompt inputs
