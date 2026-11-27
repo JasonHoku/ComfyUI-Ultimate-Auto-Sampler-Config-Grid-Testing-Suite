@@ -632,9 +632,10 @@ export function loraEntryCount(configArray, availableLoraList) {
         if (norm === "/" || norm === "") return availableLoraList ? availableLoraList.length : 1;
         return availableLoraList ? availableLoraList.filter(al => normalizePath(al).startsWith(norm)).length : 1;
     };
-    // SYNC process_lora_array: Folder (Individual) entries run one file per job on top of the stack
+    // SYNC process_lora_array: with a real stack (2+ files), Folder (Individual) entries run
+    // one file per job on top of it; with a single file they stay separate entries.
     const folderEntries = entries.filter(e => e.name !== "None" && e.name.endsWith("/"));
-    if (stackable.length && folderEntries.length) {
+    if (stackable.length > 1 && folderEntries.length) {
         const stacks = stackable.reduce((n, e) => n * e.variants, 1);
         return stacks * folderEntries.reduce((n, e) => n + folderFiles(e) * e.variants, 0);
     }

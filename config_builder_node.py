@@ -655,10 +655,12 @@ class UltimateConfigBuilder:
             # first colon) ending in "/", not the whole string, so that
             # "folder/:[a,b]:[c,d]" (folder ref + strength array) is also excluded.
             stackable = [v for s, v in zip(lora_strings, variants) if not s.split(":", 1)[0].endswith("/")]
-            # Folder (Individual) refs: each file in the folder runs once ON TOP of the stack.
+            # Folder (Individual) refs next to a real stack (2+ files): each file in the
+            # folder runs once ON TOP of the stack (it used to be dropped silently). With a
+            # single file there is no stack, so folder and file stay separate entries.
             # The runtime expander (config_utils) fans "folder/" out one file per job.
             folder_refs = [x for s, v in zip(lora_strings, variants) if s.split(":", 1)[0].endswith("/") for x in v]
-            if folder_refs and stackable:
+            if folder_refs and len(stackable) > 1:
                 stacks = [" + ".join(p) for p in itertools.product(*stackable)]
                 lora_strings = [f"{st} + {fr}" for st in stacks for fr in folder_refs]
                 print(f"[ConfigBuilder] {array_name}: Stack of {len(stackable)} LoRAs + each LoRA from {len(folder_refs)} folder ref(s)")

@@ -213,14 +213,11 @@ def test_shared_fixture_cases(case):
     assert _loras(_state(copy.deepcopy(case["array"]))) == case["expected"]
 
 
-# Existing bug (plan item 7), NOT fixed by this feature: with >= 2 stackable LoRAs the combined
-# stack replaces the list, so a folder entry ("name/") in the same array is silently dropped.
-@pytest.mark.xfail(reason="folder entries are dropped when 2+ stackable LoRAs combine (existing behaviour)")
-def test_folder_entry_survives_alongside_a_stack():
+# Folder (Individual) next to a stack of 2+ files used to be dropped silently. Now each
+# file of the folder runs on top of the stack (the runtime fans "foo/" out per file).
+def test_folder_entry_runs_on_top_of_a_stack():
     state = _state({"loras": ["foo/", "a.safetensors:1.00:1.00", "b.safetensors:0.50:0.50"]})
-    out = _loras(state)
-    assert "foo/" in out
-    assert "a.safetensors:1.00:1.00 + b.safetensors:0.50:0.50" in out
+    assert _loras(state) == ["a.safetensors:1.00:1.00 + b.safetensors:0.50:0.50 + foo/"]
 
 
 def test_base_strengths_mirror_parse_lora_definition():
