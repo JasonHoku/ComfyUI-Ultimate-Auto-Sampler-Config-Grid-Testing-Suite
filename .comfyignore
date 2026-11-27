@@ -1,0 +1,11 @@
+# Files excluded from the Comfy Registry package (comfy node publish / pack).
+# Same syntax as .gitignore. They stay in the GitHub repo; they just don't ship
+# to users. The registry's security scanner reads every shipped file, including
+# tests and Markdown, so test harnesses (subprocess, exec, env flags) and docs
+# that merely NAME network APIs get the whole version flagged.
+tests/
+conftest.py
+pytest.ini
+.github/
+CONTRIBUTING.md
+ProjectStructure.md

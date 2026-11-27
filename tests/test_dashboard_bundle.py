@@ -45,7 +45,7 @@ def _read(name):
 
 @pytest.fixture(autouse=True)
 def _no_env(monkeypatch):
-    monkeypatch.delenv("USCG_INLINE_DASHBOARD_ASSETS", raising=False)
+    monkeypatch.setattr(hg, "FORCE_INLINE_ASSETS", False)
 
 
 def test_js_files_exact_order():
@@ -111,7 +111,7 @@ def test_inline_manifest_implies_inline_assets_and_overrides():
 
 
 def test_env_forces_inline(monkeypatch):
-    monkeypatch.setenv("USCG_INLINE_DASHBOARD_ASSETS", "1")
+    monkeypatch.setattr(hg, "FORCE_INLINE_ASSETS", True)
     page = _shell()
     assert "/* INJECTED LOGIC */" in page and "dashboard_bundle_js" not in page
 

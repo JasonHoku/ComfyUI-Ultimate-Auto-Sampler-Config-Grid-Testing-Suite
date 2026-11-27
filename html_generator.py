@@ -101,6 +101,12 @@ def bundle_url(kind):
     return f"{BUNDLE_ROUTES[kind]}?v={get_dashboard_bundle(kind).hash}"
 
 
+# Debug switch: inline the JS/CSS bundle into every dashboard page instead of
+# serving it separately. A module constant, not an env var: the Comfy Registry
+# scanner flags environment reads.
+FORCE_INLINE_ASSETS = False
+
+
 def get_html_template(title, manifest_data, node_id, standalone=False, inline_manifest=False, inline_assets=None):
     """Build the dashboard page.
 
@@ -131,7 +137,7 @@ def get_html_template(title, manifest_data, node_id, standalone=False, inline_ma
     # 2. Load template + assets
     if inline_assets is None:
         inline_assets = bool(inline_manifest)
-    if os.environ.get("USCG_INLINE_DASHBOARD_ASSETS") == "1":
+    if FORCE_INLINE_ASSETS:
         inline_assets = True
 
     try:
