@@ -424,6 +424,30 @@ app.registerExtension({
                         const manifest = await resp.json();
                         const meta = manifest.meta || {};
 
+                        // Copied sessions (favorites copies, hires passes) have no configs_json: rebuild it from the items
+                        let fromItems = null;
+                        if (!meta.configs_json && !meta.workflow_sweep && Array.isArray(manifest.items) && manifest.items.length) {
+                            const keys = ["model", "sampler", "scheduler", "steps", "cfg", "lora", "denoise"];
+                            const seen = new Map();
+                            const positives = [], negCount = new Map();
+                            manifest.items.forEach(it => {
+                                if (!it || it.model_type === "workflow") return;
+                                const cfg = {};
+                                keys.forEach(k => { if (it[k] !== undefined && it[k] !== null && it[k] !== "") cfg[k] = it[k]; });
+                                if (it.model_type) cfg.model_type = it.model_type;
+                                const sig = JSON.stringify(cfg);
+                                if (!seen.has(sig)) seen.set(sig, cfg);
+                                if (typeof it.positive === "string" && it.positive && !positives.includes(it.positive)) positives.push(it.positive);
+                                if (typeof it.negative === "string") negCount.set(it.negative, (negCount.get(it.negative) || 0) + 1);
+                            });
+                            if (seen.size) {
+                                let neg = "", best = -1;
+                                negCount.forEach((n, k) => { if (n > best) { best = n; neg = k; } });
+                                fromItems = { configs: [...seen.values()], positives, negative: neg };
+                                meta.configs_json = JSON.stringify(fromItems.configs);
+                            }
+                        }
+
                         if (meta.configs_json) {
                             try {
                                 let configs = JSON.parse(meta.configs_json);
@@ -437,6 +461,16 @@ app.registerExtension({
                                 const wfCfgs = configs.filter(isWfCfg);
                                 const stdCfgs = configs.filter(c => !isWfCfg(c));
                                 let loadedArrays = stdCfgs.length ? utilities.convertConfigsToConfigArrays(stdCfgs) : [];
+                                // Older sessions keep the checkpoint only in meta.model (configs_json typed by hand, no model key)
+                                if (meta.model && typeof meta.model === "string") {
+                                    stdCfgs.forEach((c, i) => {
+                                        const arr = loadedArrays[i];
+                                        if (arr && c.model === undefined && c.models === undefined &&
+                                            (!arr.models.length || (arr.models.length === 1 && arr.models[0] === "None"))) {
+                                            arr.models = [meta.model];
+                                        }
+                                    });
+                                }
                                 const normalize = (str) => str.replace(/\\/g, "/");
 
                                 loadedArrays.forEach(arr => {
@@ -519,7 +553,11 @@ app.registerExtension({
                                 // When configs have _prompt_source: "global", extract those prompts
                                 // as global prompts rather than per-config custom prompts
                                 const firstGlobalConfig = configs.find(c => c._prompt_source === "global");
-                                if (firstGlobalConfig) {
+                                if (fromItems) {
+                                    // One group of alternatives = one job per original prompt
+                                    this.state.global_positive_groups = fromItems.positives.length ? [fromItems.positives] : [];
+                                    this.state.global_negative = fromItems.negative;
+                                } else if (firstGlobalConfig) {
                                     if (firstGlobalConfig.positive) {
                                         if (Array.isArray(firstGlobalConfig.positive)) {
                                             this.state.global_positive_groups = firstGlobalConfig.positive;
@@ -532,9 +570,18 @@ app.registerExtension({
                                             ? firstGlobalConfig.negative : "";
                                     }
                                 } else {
-                                    // No global prompts in loaded session
-                                    this.state.global_positive_groups = [];
-                                    this.state.global_negative = "";
+                                    // Older sessions keep the prompts only in meta.positive_text / negative_text
+                                    let groups = [];
+                                    const pt = typeof meta.positive_text === "string" ? meta.positive_text.trim() : "";
+                                    if (pt) {
+                                        try {
+                                            const parsed = JSON.parse(pt);
+                                            if (Array.isArray(parsed)) groups = parsed.map(g => Array.isArray(g) ? g.map(String) : [String(g)]);
+                                            else groups = [[String(parsed)]];
+                                        } catch (_) { groups = [[pt]]; }
+                                    }
+                                    this.state.global_positive_groups = groups;
+                                    this.state.global_negative = typeof meta.negative_text === "string" ? meta.negative_text : "";
                                 }
 
                             } catch (e) {

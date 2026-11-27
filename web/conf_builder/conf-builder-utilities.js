@@ -627,6 +627,17 @@ export function loraEntryCount(configArray, availableLoraList) {
     });
 
     const stackable = entries.filter(e => e.name !== "None" && !e.name.endsWith("/"));
+    const folderFiles = (e) => {
+        const norm = normalizePath(e.name);
+        if (norm === "/" || norm === "") return availableLoraList ? availableLoraList.length : 1;
+        return availableLoraList ? availableLoraList.filter(al => normalizePath(al).startsWith(norm)).length : 1;
+    };
+    // SYNC process_lora_array: Folder (Individual) entries run one file per job on top of the stack
+    const folderEntries = entries.filter(e => e.name !== "None" && e.name.endsWith("/"));
+    if (stackable.length && folderEntries.length) {
+        const stacks = stackable.reduce((n, e) => n * e.variants, 1);
+        return stacks * folderEntries.reduce((n, e) => n + folderFiles(e) * e.variants, 0);
+    }
     if (stackable.length > 1) return stackable.reduce((n, e) => n * e.variants, 1);
 
     let total = 0;

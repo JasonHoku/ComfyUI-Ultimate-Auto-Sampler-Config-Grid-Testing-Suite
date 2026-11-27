@@ -4129,7 +4129,7 @@ function _renderRemoteVaeControls(node, arrayIdx, vaeIdx, vaeName, endpoints) {
     const urlInput = document.createElement('input');
     urlInput.className = 'cb-input';
     urlInput.type = 'text';
-    urlInput.placeholder = 'https://your-endpoint.huggingface.cloud/';
+    urlInput.placeholder = 'https://your-endpoint.huggingface.cloud/  or  http://192.168.1.50:8190/';
     urlInput.value = currentUrl;
     urlInput.style.fontFamily = 'monospace';
     urlInput.style.fontSize = '12px';
@@ -4160,7 +4160,7 @@ function _renderRemoteVaeControls(node, arrayIdx, vaeIdx, vaeName, endpoints) {
 
     const helper = document.createElement('div');
     helper.style.cssText = 'font-size: 9px; color: #666; padding: 2px 4px;';
-    helper.textContent = 'Select a preset or enter an allowlisted endpoint URL';
+    helper.textContent = "Pick a preset, or enter any endpoint URL (HF Inference Endpoint or a self-hosted server, see the RemoteVAE plugin's server/ folder)";
     wrap.appendChild(helper);
 
     return wrap;
