@@ -62,6 +62,11 @@ function formatProgressText(p) {
 
 // WebSocket Listener - OPTIMIZED
 window.addEventListener('message', (event) => {
+    // The ComfyUI canvas zoom changed (parent page): re-raster the grid at the new effective scale
+    if (event.data && event.data.type === 'uscg_rerasterize') {
+        if (typeof window.uscgRecrisp === 'function') window.uscgRecrisp();
+        return;
+    }
     // Handle real-time ETA/progress updates
     if (event.data && event.data.type === 'progress_update') {
         const p = event.data.data;

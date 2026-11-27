@@ -489,6 +489,12 @@ body {
     min-width: 100%;
 }
 
+/* Settled (no pan/zoom for a moment): drop the layer hints so the browser re-rasters the images at
+   the current zoom. With will-change kept, Chrome scales the bitmap it drew at the old zoom, which is
+   the long-standing "blurry until I press R" bug. logic_virtual.js toggles this class. */
+#canvas.uscg-crisp,
+#canvas.uscg-crisp .card { will-change: auto; }
+
 .grid { 
     position: relative;
     width: 100%;

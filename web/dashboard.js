@@ -21,6 +21,45 @@ app.registerExtension({
             document.head.appendChild(style);
         }
 
+        // 1b. CANVAS ZOOM -> crisp grid: the dashboard iframe is scaled with the ComfyUI canvas, and the
+        // browser keeps the bitmap it drew at the old zoom (blurry until R). When the zoom settles, ask
+        // each dashboard to re-raster at the new scale.
+        if (!window.__ultimateGridZoomWatchInstalled) {
+            let lastScale = null, settle = null;
+            setInterval(() => {
+                const sc = app.canvas?.ds?.scale;
+                if (sc == null || sc === lastScale) return;
+                lastScale = sc;
+                clearTimeout(settle);
+                settle = setTimeout(() => {
+                    (app.graph?._nodes || []).forEach(n => {
+                        if (n.type !== "UltimateGridDashboard") return;
+                        try { n.iframe?.contentWindow?.postMessage({ type: 'uscg_rerasterize' }, '*'); } catch (e) { /* ignore */ }
+                    });
+                }, 200);
+            }, 250);
+            window.__ultimateGridZoomWatchInstalled = true;
+        }
+
+        // 2a. RUN START: the sampler names the dashboards wired to it in the queued prompt and the tab
+        // that queued it. Only that tab's dashboards switch session; they then follow the sampler.
+        if (!window.__ultimateGridSessionStartInstalled) {
+            api.addEventListener("ultimate_grid.session_started", (event) => {
+                const p = event.detail || {};
+                if (p.client_id && api.clientId && p.client_id !== api.clientId) return; // another tab's run
+                const ids = new Set((p.dashboards || []).map(String));
+                (app.graph?._nodes || []).forEach(dn => {
+                    if (dn.type !== "UltimateGridDashboard" || !ids.has(String(dn.id))) return;
+                    dn.follow_node = String(p.node);
+                    const w = dn.widgets?.find(x => x.name === "session_name");
+                    if (w && w.value !== p.session_name) { w.value = p.session_name; dn.setDirtyCanvas?.(true, true); }
+                    if (dn.loaded_session !== p.session_name) dn.forceLoadSession?.(p.session_name);
+                    console.log(`[UltimateGrid] ▶ Dashboard ${dn.id} follows ${p.session_name} (sampler ${p.node})`);
+                });
+            });
+            window.__ultimateGridSessionStartInstalled = true;
+        }
+
         // 2. LIVE UPDATE LISTENER (SINGLETON - only register once)
         if (!window.__ultimateGridUpdateListenerInstalled) {
             api.addEventListener("ultimate_grid.update", (event) => {
@@ -41,6 +80,19 @@ app.registerExtension({
                     }
 
                     const currentSessionName = sessionWidget.value;
+
+                    // CASE 0: this dashboard follows the sampler that sent the update (set by session_started)
+                    if (dashboardNode.follow_node && dashboardNode.follow_node === String(node)) {
+                        if (currentSessionName !== session_name) sessionWidget.value = session_name;
+                        if (dashboardNode.loaded_session !== session_name) {
+                            dashboardNode.forceLoadSession?.(session_name); // fetches the full manifest
+                        } else if (dashboardNode.iframe?.contentWindow) {
+                            try {
+                                dashboardNode.iframe.contentWindow.postMessage({ type: 'update_data', data: payload }, '*');
+                            } catch (e) { console.error('[UltimateGrid] Failed to send message:', e); }
+                        }
+                        return;
+                    }
 
                     // CASE 1: Session matches and dashboard is loaded → send live update
                     if (currentSessionName === session_name &&
@@ -75,7 +127,7 @@ app.registerExtension({
                     else if (currentSessionName !== session_name) {
                         const isConnected = dashboardNode.inputs?.some(input => {
                             const link = app.graph.links[input.link];
-                            return link && link.origin_id === parseInt(node);
+                            return link && String(link.origin_id) === String(node);
                         });
 
                         if (isConnected) {

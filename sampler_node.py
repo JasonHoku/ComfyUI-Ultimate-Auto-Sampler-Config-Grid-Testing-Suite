@@ -73,6 +73,35 @@ def _split_configs(configs):
     return std, wf
 
 
+
+def linked_dashboards(prompt, sampler_id):
+    """Ids of the UltimateGridDashboard nodes in the queued prompt whose dashboard_html input is
+    wired to this sampler (ids as the prompt has them, i.e. as the frontend graph knows them)."""
+    out = []
+    for nid, node in (prompt or {}).items():
+        if not isinstance(node, dict) or node.get("class_type") != "UltimateGridDashboard":
+            continue
+        link = (node.get("inputs") or {}).get("dashboard_html")
+        if isinstance(link, (list, tuple)) and link and str(link[0]) == str(sampler_id):
+            out.append(str(nid))
+    return out
+
+
+def announce_session_start(session_name, unique_id, prompt):
+    """Tell the browser tab that queued this run which session it renders and which dashboards
+    follow it, so they switch to the session and live-update (ultimate_grid.session_started)."""
+    try:
+        from server import PromptServer
+        srv = PromptServer.instance
+        srv.send_sync("ultimate_grid.session_started", {
+            "session_name": session_name,
+            "node": str(unique_id),
+            "dashboards": linked_dashboards(prompt, unique_id),
+            "client_id": getattr(srv, "client_id", None),
+        })
+    except Exception as e:  # never let a UI notification break a run
+        print(f"[GridTester] session_started notify failed: {e}")
+
 class SamplerGridTester:
     @classmethod
     def INPUT_TYPES(s):
@@ -92,7 +121,7 @@ class SamplerGridTester:
                 "optional_negative": ("CONDITIONING",),
                 "optional_latent": ("LATENT",),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING",)
@@ -143,7 +172,7 @@ class SamplerGridTester:
         # Hash the text/numeric inputs that we CAN reliably track
         hash_parts = []
         for key in sorted(kwargs.keys()):
-            if key not in optional_keys and key != "unique_id":
+            if key not in optional_keys and key not in ("unique_id", "prompt"):
                 val = kwargs.get(key)
                 if val is not None:
                     hash_parts.append(f"{key}={val}")
@@ -260,7 +289,7 @@ class SamplerGridTester:
     def run_tests(self, configs_json,
                 optional_model=None, optional_clip=None, optional_vae=None,
                 optional_positive=None, optional_negative=None, optional_latent=None,
-                unique_id=None):
+                unique_id=None, prompt=None):
 
         # === Defaults for removed widgets (all moved to Builder UI) ===
         # These are read from _session_settings below when present, otherwise
@@ -387,6 +416,7 @@ class SamplerGridTester:
                 settings["session_name"] = session_name
                 settings["overwrite_existing"] = overwrite_existing
                 settings["add_random_seeds_to_gens"] = add_random_seeds_to_gens
+                announce_session_start(session_name, unique_id, prompt)
                 try:
                     sweep = start_sweep(wf_configs, settings, origin_node=unique_id)
                 except SweepBusy as e:
@@ -396,6 +426,7 @@ class SamplerGridTester:
                 manifest.setdefault("meta", {})
                 return (get_html_template(sweep.session, manifest, unique_id),)
 
+        announce_session_start(session_name, unique_id, prompt)
         run_info = {}
         loop_extra = {}
         if mixed_sweep is not None:

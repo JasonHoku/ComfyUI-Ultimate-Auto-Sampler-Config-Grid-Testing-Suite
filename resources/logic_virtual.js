@@ -431,8 +431,19 @@ function renderDOM() {
 const canvas = document.getElementById('canvas');
 const viewport = document.getElementById('viewport');
 
+// Re-raster at the current zoom once pan/zoom settles (see #canvas.uscg-crisp in report.css)
+let _crispTimer = null;
+function scheduleCrisp(delay) {
+    if (!canvas) return;
+    canvas.classList.remove('uscg-crisp');
+    clearTimeout(_crispTimer);
+    _crispTimer = setTimeout(() => canvas.classList.add('uscg-crisp'), delay == null ? 180 : delay);
+}
+window.uscgRecrisp = function () { scheduleCrisp(0); };
+
 function updateTransform() {
     if (!canvas) return;
+    scheduleCrisp();
     canvas.style.transform = `translate(${panOffsetX}px, ${panOffsetY}px) scale(${currentScale})`;
     scheduleVisibleUpdate();
     // Auto-save viewport position on any pan/zoom change
