@@ -224,6 +224,7 @@ If you'd rather build the graph yourself:
 * **Worker Connection Testing:** Test connectivity to each worker with a single click — status dots show green (reachable), yellow (testing), or red (error).
 * **Master Text Encoding:** Optional "Use Master Text Encoding" toggle — the master pre-encodes ALL unique prompts (including LoRA-specific combinations) and sends the encoded conditionings to workers. Workers skip CLIP encoding entirely, saving significant time on prompt-heavy grids.
 * **Model Sync:** Optional "Sync Models to Workers" toggle — automatically transfers checkpoint and LoRA files from the master to workers that don't have them.
+* **Do Not Run On Master:** Optional toggle that sends models and jobs to the worker(s) and receives the outputs on the master, which renders nothing itself. See [Do Not Run On Master](#do-not-run-on-master).
 * **Smart Job Queue:** Thread-safe job distribution with automatic re-queuing on worker timeout (configurable, default 600s) and max 3 retries before abandoning a job.
 * **Per-Worker Logging:** Final generation summary shows each worker's completed/failed job counts for full visibility into the distributed run.
 * **Live Distribution Status:** Dashboard receives real-time distribution status updates showing worker activity and progress.
@@ -1732,6 +1733,8 @@ When enabled, the master pre-encodes ALL unique positive/negative prompts for ev
 
 **Enable:** Toggle "Use Master Text Encoding" in Distribution Settings.
 
+**Encode on: Worker #N:** with the toggle on, the "Encode on" dropdown picks which machine runs the text encoders. The default is the Master. Choosing a worker makes that one worker encode every unique prompt once, with any missing models synced first when Model Sync or Do Not Run On Master is on. The master then relays the encodings to every worker with its job claims. With several workers, only one of them loads the text encoders, and the master's GPU stays free. If that worker fails or runs an older companion, the master encodes instead. Needs the updated **ComfyUI-USCG-Distributed** on the master and on that worker.
+
 **Technical Notes:**
 - Encoded conditionings are serialized as base64-encoded NumPy arrays (~640KB per job)
 - Multi-entry conditionings (AND combinator) are fully supported
@@ -1761,6 +1764,18 @@ When enabled, the master automatically transfers checkpoint and LoRA files to wo
 **What is synced:** the checkpoint, the LoRAs, the VAE and the text encoders / diffusion models a job needs, into the matching folder on the worker (sub-folders are kept; model names with backslashes work between Windows and Linux). A file is downloaded once per worker even when several jobs need it. A VAE of `None` means the model's own VAE and is never requested.
 
 **Slow downloads:** the master waits for workers for the Distribution **wait timeout** (default: the larger of 600 s and the Claim Timeout; set `wait_timeout` in the distribution config to change it). When it is over, the master reclaims the jobs still claimed by workers and renders them itself, so a long model download no longer loses images; a late result from the worker is discarded as a duplicate.
+
+### Do Not Run On Master
+
+Sends models and jobs to the worker(s) and receives the outputs on the master. Useful when the master's GPU is needed for something else, or is much slower than the workers.
+
+**Enable:** Toggle "Do Not Run On Master" in Distribution Settings.
+
+* The master claims no image jobs: it only serves jobs, collects the results into the session, and writes the manifest and dashboard as usual.
+* Model Sync is switched on for the run automatically, so workers can download any model they are missing.
+* **LTX video** still renders on the master, because workers cannot load it.
+* **Safety fallbacks:** if no worker starts, or no worker finishes a job within the Distribution wait timeout, the master takes over the remaining jobs so the run still completes. While workers keep delivering, the master keeps waiting.
+* Post-run upscaling is unchanged.
 
 ### Distribution Troubleshooting
 

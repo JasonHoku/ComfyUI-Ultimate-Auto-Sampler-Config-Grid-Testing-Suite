@@ -3692,6 +3692,19 @@ def _distributed_run_meta(existing_data, positive_text, negative_text, ckpt_name
     }
 
 
+def _encode_worker_url(distribution_config, worker_urls):
+    """URL of the worker picked for the shared text-encoding pass ("Encode on: Worker #N",
+    1-based), or None for the master (0, missing, out of range, or old companion)."""
+    try:
+        n = int(distribution_config.get("encode_on_worker", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    urls = [u.strip() for u in (worker_urls or []) if u and u.strip()]
+    if n < 1 or n > len(urls) or not distribution.worker_preencode_supported():
+        return None
+    return urls[n - 1]
+
+
 def _run_distributed_generation(
     self, distribution_config, expanded, input_jobs, existing_data,
     overwrite_existing, has_optional_inputs, lora_triggerwords_mode,
@@ -3726,6 +3739,8 @@ def _run_distributed_generation(
     worker_urls = distribution_config.get("worker_urls", [])
     claim_timeout = distribution_config.get("claim_timeout", 600)
     dist_wait_timeout = _dist_wait_timeout(distribution_config)
+    # "Do Not Run On Master": the master only hands out jobs (and models) and collects the outputs.
+    master_renders = not distribution_config.get("do_not_run_on_master", False)
 
     # Inject trigger word mode into configs so workers can use it
     for conf in expanded:
@@ -3811,12 +3826,29 @@ def _run_distributed_generation(
     if use_master_encoding and not (optional_positive and optional_negative):
         print(f"[Distribution] 🧠 MASTER PRE-ENCODING: Encoding all unique prompts for workers...")
 
-        encoded_conditionings = _preencode_all_conditionings(
-            [c for c in expanded if c.get("model_type") != "ltx_video"],
-            lora_triggerwords_mode, ckpt_name, use_remote_vae,
-            optional_model, optional_clip, optional_vae,
-            optional_positive, optional_negative, model_cache
-        )
+        _enc_configs = [c for c in expanded if c.get("model_type") != "ltx_video"]
+        encoded_conditionings = None
+        _enc_worker = _encode_worker_url(distribution_config, worker_urls)
+        if _enc_worker:
+            print(f"[Distribution] 🧠 Shared text encoding runs on worker {_enc_worker}; "
+                  f"the master relays the result to every worker")
+            encoded_conditionings = distribution.request_worker_preencode(_enc_worker, {
+                "configs": _enc_configs,
+                "lora_triggerwords_mode": lora_triggerwords_mode,
+                "ckpt_name": ckpt_name,
+                "master_url": distribution.get_master_url(),
+                "sync_models": bool(distribution_config.get("sync_models_to_workers", False)
+                                    or distribution_config.get("do_not_run_on_master", False)),
+            }, timeout=max(1800, dist_wait_timeout))
+            if not encoded_conditionings:
+                print(f"[Distribution] ⚠️ Worker text encoding failed: encoding on the master instead")
+        if not encoded_conditionings:
+            encoded_conditionings = _preencode_all_conditionings(
+                _enc_configs,
+                lora_triggerwords_mode, ckpt_name, use_remote_vae,
+                optional_model, optional_clip, optional_vae,
+                optional_positive, optional_negative, model_cache
+            )
 
         if encoded_conditionings:
             manager.set_encoded_conditionings(encoded_conditionings)
@@ -3850,7 +3882,8 @@ def _run_distributed_generation(
         print(f"[Distribution] 🌐 Master URL: {master_url}")
         print(f"[Distribution] 🌐 Notifying {len(worker_urls)} worker(s)...")
 
-        sync_models = distribution_config.get("sync_models_to_workers", False)
+        # Workers must render everything without the master, so they get the models from it.
+        sync_models = distribution_config.get("sync_models_to_workers", False) or not master_renders
         if sync_models:
             manager.sync_models_to_workers = True
             print(f"[Distribution] ☁️ Model sync enabled — workers will download missing models from master")
@@ -3858,6 +3891,14 @@ def _run_distributed_generation(
         worker_results = distribution.notify_workers_to_start(worker_urls, master_url, session_name, sync_models_to_workers=sync_models)
         successful_workers = sum(1 for _, ok, _ in worker_results if ok)
         print(f"[Distribution] ✅ {successful_workers}/{len(worker_urls)} workers started")
+        if not master_renders:
+            if successful_workers == 0:
+                master_renders = True
+                print(f"[Distribution] ⚠️ Do Not Run On Master is on but no worker started: "
+                      f"the master renders the jobs itself")
+            else:
+                print(f"[Distribution] 🚫 Do Not Run On Master: workers render every image job, "
+                      f"the master collects the outputs")
 
     # === Master local processing state ===
     loaded_model, loaded_clip, loaded_vae = None, None, None
@@ -3916,6 +3957,7 @@ def _run_distributed_generation(
     _legacy_ltx_pf = [False]
     _idle_since = None
     _idle_passes = 0
+    _idle_done_mark = None  # completed count when the current wait window opened (no-master mode)
     try:
         # --- LTX phase: video jobs always render on the master (workers cannot load them). Workers
         # were already notified, so they render the image jobs in parallel.
@@ -3961,7 +4003,7 @@ def _run_distributed_generation(
                 pass
 
             # Claim next job from manager
-            batch = manager.claim_batch_for_local(1)
+            batch = manager.claim_batch_for_local(1) if master_renders else None
             if not batch:
                 # Nothing for the master right now: finish its own batch first, then stay and wait for
                 # the workers (their results are collected by the routes). After the wait timeout the
@@ -3984,7 +4026,15 @@ def _run_distributed_generation(
                 if _idle_since is None:
                     _idle_since = time.time()
                     _idle_passes = 0
+                    _idle_done_mark = manager.get_status()["completed"]
                 manager.release_timed_out_jobs()
+                if time.time() - _idle_since > dist_wait_timeout and not master_renders:
+                    if manager.get_status()["completed"] > _idle_done_mark:
+                        _idle_since = None  # workers are still delivering: keep waiting on them
+                        continue
+                    master_renders = True
+                    print(f"[Distribution] ⚠️ Do Not Run On Master: no worker finished a job in "
+                          f"{dist_wait_timeout}s, the master takes over the remaining jobs")
                 if time.time() - _idle_since > dist_wait_timeout:
                     n_rec = _force_reclaim_remote(manager, JobState)
                     print(f"[Distribution] ⏰ Wait timeout ({dist_wait_timeout}s): rendering {n_rec} reclaimed "

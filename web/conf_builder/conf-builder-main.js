@@ -123,6 +123,8 @@ app.registerExtension({
                     worker_urls: [],
                     claim_timeout: 600,
                     use_master_encoding: false,
+                    do_not_run_on_master: false,
+                    encode_on_worker: 0,
                     config_arrays: [{
                         name: "Config 1",
                         kind: "standard",
@@ -666,6 +668,8 @@ app.registerExtension({
                             if (!this.state.worker_urls) this.state.worker_urls = [];
                             if (this.state.claim_timeout === undefined) this.state.claim_timeout = 600;
                             if (this.state.use_master_encoding === undefined) this.state.use_master_encoding = false;
+                            if (this.state.do_not_run_on_master === undefined) this.state.do_not_run_on_master = false;
+                            if (this.state.encode_on_worker === undefined) this.state.encode_on_worker = 0;
 
                             // Migration logic requiring utilities
                             this.state.config_arrays.forEach(arr => {

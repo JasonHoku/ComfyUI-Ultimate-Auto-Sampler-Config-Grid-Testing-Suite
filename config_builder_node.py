@@ -1050,7 +1050,9 @@ class UltimateConfigBuilder:
                 "worker_urls": [u for u in state["worker_urls"] if u and u.strip()],
                 "claim_timeout": state.get("claim_timeout", 600),
                 "use_master_encoding": state.get("use_master_encoding", False),
-                "sync_models_to_workers": state.get("sync_models_to_workers", False)
+                "sync_models_to_workers": state.get("sync_models_to_workers", False),
+                "do_not_run_on_master": state.get("do_not_run_on_master", False),
+                "encode_on_worker": state.get("encode_on_worker", 0)
             }
 
         # Embed session-level settings (upscaling, cooldown) if enabled

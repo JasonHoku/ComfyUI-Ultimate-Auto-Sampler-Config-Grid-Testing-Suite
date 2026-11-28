@@ -114,6 +114,26 @@ def notify_workers_to_start(worker_urls, master_url, session_name,
     )
 
 
+def worker_preencode_supported():
+    """True when the installed companion can run the shared text encoding on a worker."""
+    if not is_distribution_available():
+        return False
+    import comfyui_uscg_distributed as _c
+    return callable(getattr(_c, "request_worker_preencode", None))
+
+
+def request_worker_preencode(worker_url, payload, timeout=1800):
+    """Ask one worker to encode every unique prompt. None when unsupported or on failure."""
+    if not worker_preencode_supported():
+        return None
+    import comfyui_uscg_distributed as _c
+    try:
+        return _c.request_worker_preencode(worker_url, payload, timeout=timeout)
+    except Exception as e:
+        print(f"[Distribution] ⚠️ Worker pre-encoding request failed: {e}")
+        return None
+
+
 def stop_all_workers(worker_urls):
     _require_companion().stop_all_workers(worker_urls)
 

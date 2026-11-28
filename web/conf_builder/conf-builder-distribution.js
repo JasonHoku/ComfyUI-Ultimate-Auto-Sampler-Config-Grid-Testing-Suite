@@ -149,6 +149,8 @@ function _renderDistributionSectionReal(node, container) {
     if (!node.state.worker_urls) node.state.worker_urls = [];
     if (node.state.claim_timeout === undefined) node.state.claim_timeout = 600;
     if (node.state.use_master_encoding === undefined) node.state.use_master_encoding = false;
+    if (node.state.do_not_run_on_master === undefined) node.state.do_not_run_on_master = false;
+    if (node.state.encode_on_worker === undefined) node.state.encode_on_worker = 0;
 
     // Enable/Disable toggle
     const toggleRow = document.createElement("div");
@@ -379,6 +381,8 @@ function _renderDistributionSettingsSectionReal(node, container) {
     if (!node.state.worker_urls) node.state.worker_urls = [];
     if (node.state.claim_timeout === undefined) node.state.claim_timeout = 600;
     if (node.state.use_master_encoding === undefined) node.state.use_master_encoding = false;
+    if (node.state.do_not_run_on_master === undefined) node.state.do_not_run_on_master = false;
+    if (node.state.encode_on_worker === undefined) node.state.encode_on_worker = 0;
 
     const section = document.createElement("div");
     section.className = "cb-section full-width";
@@ -589,6 +593,52 @@ function _renderDistributionSettingsSectionReal(node, container) {
         + "Disabled when optional conditioning inputs are connected.";
     detailsContainer.appendChild(encodingInfo);
 
+    // Sub-option: which machine runs the shared text encoding
+    const encodeOnRow = document.createElement("div");
+    encodeOnRow.style.cssText = "display: flex; align-items: center; gap: 8px; margin-top: 6px; padding-left: 18px; font-size: 11px;";
+    const encodeOnLabel = document.createElement("span");
+    encodeOnLabel.textContent = "Encode on:";
+    const encodeOnSelect = document.createElement("select");
+    encodeOnSelect.dataset.setting = "encode_on_worker";
+    encodeOnSelect.style.cssText = "font-size: 11px;";
+    const fillEncodeOn = () => {
+        const urls = (node.state.worker_urls || []).filter(u => u && u.trim());
+        if ((node.state.encode_on_worker || 0) > urls.length) node.state.encode_on_worker = 0;
+        encodeOnSelect.innerHTML = "";
+        const opts = [["0", "Master"]].concat(urls.map((u, i) => [String(i + 1), `Worker #${i + 1} (${u.trim()})`]));
+        for (const [v, t] of opts) {
+            const o = document.createElement("option");
+            o.value = v;
+            o.textContent = t;
+            encodeOnSelect.appendChild(o);
+        }
+        encodeOnSelect.value = String(node.state.encode_on_worker || 0);
+    };
+    fillEncodeOn();
+    encodeOnSelect.onfocus = fillEncodeOn;  // worker list may have changed since render
+    encodeOnSelect.onchange = () => {
+        node.state.encode_on_worker = parseInt(encodeOnSelect.value, 10) || 0;
+        node.saveState();
+    };
+    const syncEncodeOnVisibility = () => {
+        encodeOnRow.style.display = encodingCheckbox.checked ? "flex" : "none";
+    };
+    encodingCheckbox.addEventListener("change", syncEncodeOnVisibility);
+    syncEncodeOnVisibility();
+    encodeOnRow.appendChild(encodeOnLabel);
+    encodeOnRow.appendChild(encodeOnSelect);
+    detailsContainer.appendChild(encodeOnRow);
+
+    const encodeOnInfo = document.createElement("div");
+    encodeOnInfo.style.cssText = "font-size: 10px; color: #777; margin-top: 2px; line-height: 1.3; padding-left: 20px;";
+    encodeOnInfo.textContent = "Pick a worker to run the text encoders once for everyone: the master relays "
+        + "its encodings to the other workers with their jobs. Falls back to the master if that worker fails.";
+    encodingCheckbox.addEventListener("change", () => {
+        encodeOnInfo.style.display = encodingCheckbox.checked ? "block" : "none";
+    });
+    encodeOnInfo.style.display = encodingCheckbox.checked ? "block" : "none";
+    detailsContainer.appendChild(encodeOnInfo);
+
     // Sync Models to Workers toggle
     const syncRow = document.createElement("div");
     syncRow.style.cssText = "display: flex; align-items: flex-start; gap: 10px; margin-top: 10px;";
@@ -614,6 +664,34 @@ function _renderDistributionSettingsSectionReal(node, container) {
         + "and VAEs to workers via HTTP. Files are saved permanently to each worker's "
         + "ComfyUI models folder, matching the master's directory structure.";
     detailsContainer.appendChild(syncInfo);
+
+    // Do Not Run On Master toggle
+    const noMasterRow = document.createElement("div");
+    noMasterRow.style.cssText = "display: flex; align-items: flex-start; gap: 10px; margin-top: 10px;";
+
+    const noMasterLabel = document.createElement("label");
+    noMasterLabel.className = "cb-toggle";
+    noMasterLabel.style.fontSize = "12px";
+    const noMasterCheckbox = document.createElement("input");
+    noMasterCheckbox.type = "checkbox";
+    noMasterCheckbox.dataset.setting = "do_not_run_on_master";
+    noMasterCheckbox.checked = node.state.do_not_run_on_master || false;
+    noMasterCheckbox.onchange = () => {
+        node.state.do_not_run_on_master = noMasterCheckbox.checked;
+        node.saveState();
+    };
+    noMasterLabel.appendChild(noMasterCheckbox);
+    noMasterLabel.appendChild(document.createTextNode(" 🚫 Do Not Run On Master"));
+    noMasterRow.appendChild(noMasterLabel);
+    detailsContainer.appendChild(noMasterRow);
+
+    const noMasterInfo = document.createElement("div");
+    noMasterInfo.style.cssText = "font-size: 10px; color: #777; margin-top: 4px; line-height: 1.3; padding-left: 2px;";
+    noMasterInfo.textContent = "Sends models and jobs to worker(s) and receives outputs on master. "
+        + "The master renders nothing itself (models sync to workers automatically). "
+        + "LTX video still renders on the master, and if no worker starts or none delivers "
+        + "within the wait timeout, the master takes over.";
+    detailsContainer.appendChild(noMasterInfo);
 
     section.appendChild(detailsContainer);
     container.appendChild(section);
