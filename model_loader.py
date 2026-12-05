@@ -270,46 +270,14 @@ def _import_gguf():
         if ops_mod and loader_mod and nodes_mod:
             break
 
-    # Step 4: If submodules aren't in sys.modules yet (unlikely but possible),
-    # load them from disk using the GGUF __init__.py which handles relative imports.
+    # Step 4: ComfyUI imports every custom node pack at startup, so an installed ComfyUI-GGUF is
+    # always in sys.modules by the time a run starts. Never import its files ourselves.
     if ops_mod is None or loader_mod is None or nodes_mod is None:
-        import importlib
-        import importlib.util
-        try:
-            init_file = os.path.join(gguf_dir, "__init__.py")
-            if os.path.isfile(init_file):
-                spec = importlib.util.spec_from_file_location(
-                    "ComfyUI_GGUF", init_file,
-                    submodule_search_locations=[gguf_dir]
-                )
-                gguf_pkg = importlib.util.module_from_spec(spec)
-                sys.modules["ComfyUI_GGUF"] = gguf_pkg
-                gguf_pkg.__path__ = [gguf_dir]
-                gguf_pkg.__package__ = "ComfyUI_GGUF"
-
-                # Load submodules with proper package context for relative imports
-                for sub_name, sub_file in [("ops", "ops.py"), ("dequant", "dequant.py"),
-                                           ("loader", "loader.py"), ("nodes", "nodes.py")]:
-                    sub_path = os.path.join(gguf_dir, sub_file)
-                    if os.path.isfile(sub_path) and f"ComfyUI_GGUF.{sub_name}" not in sys.modules:
-                        sub_spec = importlib.util.spec_from_file_location(
-                            f"ComfyUI_GGUF.{sub_name}", sub_path,
-                            submodule_search_locations=[]
-                        )
-                        sub_mod = importlib.util.module_from_spec(sub_spec)
-                        sub_mod.__package__ = "ComfyUI_GGUF"
-                        sys.modules[f"ComfyUI_GGUF.{sub_name}"] = sub_mod
-                        setattr(gguf_pkg, sub_name, sub_mod)
-                        sub_spec.loader.exec_module(sub_mod)
-
-                ops_mod = sys.modules.get("ComfyUI_GGUF.ops", ops_mod)
-                loader_mod = sys.modules.get("ComfyUI_GGUF.loader", loader_mod)
-                nodes_mod = sys.modules.get("ComfyUI_GGUF.nodes", nodes_mod)
-        except Exception as e:
-            raise RuntimeError(
-                f"ComfyUI-GGUF was found at {gguf_dir} but failed to load: {e}\n"
-                "Try updating ComfyUI-GGUF from: https://github.com/city96/ComfyUI-GGUF"
-            )
+        raise RuntimeError(
+            f"ComfyUI-GGUF is installed at {gguf_dir} but ComfyUI did not load it (check the startup log "
+            "for an import error in ComfyUI-GGUF), or it was installed after ComfyUI started. "
+            "Restart ComfyUI, or update ComfyUI-GGUF from: https://github.com/city96/ComfyUI-GGUF"
+        )
 
     # Step 5: Extract the specific classes/functions we need
     try:

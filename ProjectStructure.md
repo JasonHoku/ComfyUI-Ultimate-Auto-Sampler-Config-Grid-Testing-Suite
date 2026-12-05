@@ -57,6 +57,7 @@ ComfyUI-Ultimate-Sampler-Grid/
 ├── directory_scanner.py         # External Directory Session Scanner (609 lines)
 ├── metadata_packer.py           # PNG/WebP Metadata Embedding for Exports (561 lines)
 ├── manifest_utils.py            # Manifest Read/Write/Merge Helpers, comparisons (316 lines)
+├── path_guard.py                # Path containment for manifest/request file paths + scan allowlist
 ├── upscale_runner.py            # Dashboard async upscaling: config validation, cancel-aware job thread (`_drive_upscale_items`, `_upscale_one_item`, `_cancellable_model`), job registry (~730 lines)
 ├── comfy_nodes_workflow.py      # Roadmap 71: pure-Python port of the Revise nodes-workflow builder + PNG/WebP embed/read + run context (`begin_run`/`stamp_file`) (~520 lines)
 ├── civitai.py                   # Facade for the ComfyUI-USCG-CivitAI companion, no network code here (40 lines)

@@ -1737,10 +1737,11 @@ def run_generation_loop(
             else:
                 old_item = existing_data["items"][match_index]
                 try:
-                    old_fname_match = re.search(r'filename=([^&]+)', old_item["file"])
-                    if old_fname_match:
-                        old_file_path = os.path.join(paths["images"], old_fname_match.group(1))
-                        if os.path.exists(old_file_path):
+                    from .path_guard import parse_item_file, safe_filename, is_within
+                    old_fname = safe_filename(parse_item_file(old_item.get("file", ""))[0])
+                    if old_fname:
+                        old_file_path = os.path.join(paths["images"], old_fname)
+                        if is_within(old_file_path, paths["images"]) and os.path.isfile(old_file_path):
                             os.remove(old_file_path)
                 except Exception as e:
                     print(f"[GridTester] ⚠️ Warning: Could not delete old file: {e}")

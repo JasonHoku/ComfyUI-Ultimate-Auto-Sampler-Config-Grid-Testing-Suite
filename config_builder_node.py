@@ -1251,6 +1251,17 @@ async def lookup_triggers_endpoint(request):
         }, status=500)
 
 
+def _model_data_dir(output_dir, lora_name):
+    """benchmarks/model-data/<flattened lora name>, or None if the name would leave that folder."""
+    from .path_guard import is_within, safe_filename
+    flat = safe_filename(str(lora_name).replace("/", "_").replace("\\", "_").replace(".safetensors", ""))
+    if not flat:
+        return None
+    base = os.path.join(output_dir, "benchmarks", "model-data")
+    path = os.path.join(base, flat)
+    return path if is_within(path, base) else None
+
+
 # API endpoint for detailed LoRA metadata lookup
 @server.PromptServer.instance.routes.post("/configbuilder/lookup_lora_metadata")
 async def lookup_lora_metadata_endpoint(request):
@@ -1269,7 +1280,9 @@ async def lookup_lora_metadata_endpoint(request):
 
         # Check disk cache first to avoid expensive SHA256 hashing
         output_dir = folder_paths.get_output_directory()
-        model_data_dir = os.path.join(output_dir, "benchmarks", "model-data", lora_name.replace("/", "_").replace("\\", "_").replace(".safetensors", ""))
+        model_data_dir = _model_data_dir(output_dir, lora_name)
+        if model_data_dir is None:
+            return web.json_response({"error": "Invalid LoRA name"}, status=400)
         metadata_file = os.path.join(model_data_dir, "metadata.json")
 
         if os.path.exists(metadata_file) and not force_refresh:
@@ -1343,7 +1356,9 @@ async def lookup_lora_metadata_endpoint(request):
         
         # Save metadata to file
         output_dir = folder_paths.get_output_directory()
-        model_data_dir = os.path.join(output_dir, "benchmarks", "model-data", lora_name.replace("/", "_").replace("\\", "_").replace(".safetensors", ""))
+        model_data_dir = _model_data_dir(output_dir, lora_name)
+        if model_data_dir is None:
+            return web.json_response({"error": "Invalid LoRA name"}, status=400)
         os.makedirs(model_data_dir, exist_ok=True)
         
         metadata_file = os.path.join(model_data_dir, "metadata.json")

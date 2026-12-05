@@ -273,7 +273,7 @@ The up-arrow button (⬆) on a card opens the upscale modal for that image, or f
 * **Keyboard Navigation:** `Space` to scroll rows, `Arrow Keys` to pan, `+/-` to zoom, `0` to reset, `F` to auto-fit.
 * **Real-Time ETA Progress Bar:** Shows estimated time remaining during generation with a progress bar in the dashboard header.
 * **Unified Settings Panel:** Gear icon (⚙️) opens a consolidated settings panel with Session management, Grid Display controls, Export Favorites, and Scan External Directory — replacing the old separate SESSION button.
-* **Scan External Directory:** Load image sessions from any folder (including other ComfyUI instances) into the dashboard for viewing and filtering. Reads PNG metadata for full config display.
+* **Scan External Directory:** Load image sessions from a folder (including other ComfyUI instances) into the dashboard for viewing and filtering. Reads PNG metadata for full config display. ComfyUI's output and input folders are always allowed; to scan any other folder, add it (one absolute path per line) to `scan_allowlist.txt` in this node's folder, or list it in the `USCG_SCAN_ROOTS` environment variable. Neither can be changed over the network.
 * **Export Favorites:** Copy all favorited images to a dedicated export folder with optional CivitAI metadata packing for sharing.
 * **Preview Pass support:** preview images carry an amber `PREVIEW` badge, a **Pass** filter row (Preview / Full, shown once previews exist) separates them, and a preview whose cell now has a full image is hidden by default (isolate `Preview` in the Pass row to see them). A bar under the header counts previews and offers **Full pass for survivors (N)**, which switches Preview Pass off in the matching Config Builder and queues the workflow (falls back to instructions if the ComfyUI frontend does not allow it).
 * **Pairwise Review:** blind A/B compare mode (`C` key) with Bradley-Terry ratings and a per-setting scoreboard (see [Pairwise Review](#pairwise-review-blind-ab-compare--scoreboard)).
@@ -1534,7 +1534,7 @@ Fetch metadata for a checkpoint model from CivitAI (same as LoRA metadata but fo
 ```
 
 ### `/config_tester/scan_directory` (POST)
-Scan an external directory of images into a dashboard session (symlinks under `benchmarks/<session>/images`, a manifest built from the images' embedded metadata). A re-scan keeps item ids, favorites, notes, votes and metrics.
+Only folders inside ComfyUI's output/input folders or listed in `scan_allowlist.txt` / `USCG_SCAN_ROOTS` are accepted (403 otherwise). Scan an external directory of images into a dashboard session (symlinks under `benchmarks/<session>/images`, a manifest built from the images' embedded metadata). A re-scan keeps item ids, favorites, notes, votes and metrics.
 
 **Request:**
 ```json

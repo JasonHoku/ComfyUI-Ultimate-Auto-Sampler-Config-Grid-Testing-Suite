@@ -10,3 +10,4 @@ docs/
 test-results/
 .pytest_cache/
 playwright-report/
+scan_allowlist.txt

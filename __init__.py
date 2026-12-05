@@ -40,11 +40,24 @@ def _get_benchmarks_base():
     """Return the canonical benchmarks base directory."""
     return os.path.realpath(os.path.join(folder_paths.get_output_directory(), "benchmarks"))
 
+from .path_guard import (is_within as _pg_is_within, safe_filename as _pg_safe_filename,
+                         parse_item_file as _pg_parse_item_file, resolve_item_file as _pg_resolve_item_file,
+                         item_file_is_safe as _pg_item_file_is_safe, scan_roots as _pg_scan_roots,
+                         scan_path_allowed as _pg_scan_path_allowed, SCAN_ALLOWLIST_FILE as _PG_ALLOWLIST)
+
+
 def _is_path_within(path, base):
-    """Check that *path* is contained within *base* after resolving symlinks."""
-    real_path = os.path.realpath(path)
-    real_base = os.path.realpath(base)
-    return real_path == real_base or real_path.startswith(real_base + os.sep)
+    """Check that *path* is contained within *base* after resolving symlinks (see path_guard.is_within)."""
+    return _pg_is_within(path, base)
+
+
+def _session_item_path(images_dir, file_value):
+    """The session-images path a manifest item names, or None if its name is not a bare file name."""
+    filename = _pg_safe_filename(_pg_parse_item_file(file_value)[0])
+    if not filename:
+        return None
+    path = os.path.join(images_dir, filename)
+    return path if _pg_is_within(path, images_dir) else None
 
 
 # --- CONFIG MANAGEMENT PATH ---
@@ -591,6 +604,14 @@ async def save_manifest(request):
         if not _is_path_within(base_dir, _get_benchmarks_base()):
             return web.Response(status=403, text="Forbidden: path outside benchmarks directory")
 
+        items_in = manifest_data.get("items", []) if isinstance(manifest_data, dict) else None
+        if not isinstance(items_in, list):
+            return web.Response(status=400, text="Manifest items must be a list")
+        _out = folder_paths.get_output_directory()
+        for _it in items_in:
+            if not isinstance(_it, dict) or not _pg_item_file_is_safe(_it.get("file"), _out, _get_benchmarks_base()):
+                return web.Response(status=400, text="Manifest item file must be inside the benchmarks folder")
+
         manifest_path = os.path.join(base_dir, "manifest.json")
 
         # --- MERGE STRATEGY: Preserve server data ---
@@ -1061,29 +1082,13 @@ async def export_favorites(request):
             # Get source image path - handle both URL format and relative paths
             file_path = item.get("file", "")
             
-            # Parse filename from URL format: /view?filename=img_123.webp&type=output&subfolder=benchmarks/Session/images
-            if file_path.startswith("/view?"):
-                # Extract filename and subfolder from URL
-                parsed_url = urllib.parse.urlparse(file_path)
-                url_params = urllib.parse.parse_qs(parsed_url.query)
-                filename = url_params.get("filename", [""])[0]
-                subfolder = url_params.get("subfolder", [""])[0]
-                if subfolder:
-                    source_path = os.path.join(folder_paths.get_output_directory(), subfolder, filename)
-                else:
-                    source_path = os.path.join(images_dir, filename)
-            elif file_path.startswith("./images/"):
-                # Relative path format
-                filename = file_path[9:]  # Remove ./images/
-                source_path = os.path.join(images_dir, filename)
-            else:
-                # Just use basename
-                filename = os.path.basename(file_path)
-                source_path = os.path.join(images_dir, filename)
-
-            if not filename:
-                print(f"[Export] Warning: Could not parse filename from: {file_path}")
+            # /view?filename=..&subfolder=.., ./images/name or a bare name; must stay inside benchmarks/
+            source_path = _pg_resolve_item_file(file_path, images_dir, folder_paths.get_output_directory(),
+                                                _get_benchmarks_base())
+            if not source_path:
+                print(f"[Export] Warning: skipped a file outside the benchmarks folder or with no name: {file_path!r}")
                 continue
+            filename = os.path.basename(source_path)
             
             if not os.path.exists(source_path):
                 print(f"[Export] Warning: Image not found: {source_path}")
@@ -1247,21 +1252,11 @@ async def delete_non_favorites(request):
         for item in non_favorited:
             file_path = item.get("file", "")
 
-            # Parse filename from various formats
-            if file_path.startswith("/view?"):
-                parsed_url = urllib.parse.urlparse(file_path)
-                url_params = urllib.parse.parse_qs(parsed_url.query)
-                filename = url_params.get("filename", [""])[0]
-            elif file_path.startswith("./images/"):
-                filename = file_path[9:]
-            elif "filename=" in file_path:
-                filename = file_path.split("filename=")[-1].split("&")[0]
-            else:
-                filename = os.path.basename(file_path)
-
-            if filename:
-                image_path = os.path.join(images_dir, filename)
-                if os.path.exists(image_path):
+            # Only a bare file name inside this session's images folder is ever deleted
+            image_path = _session_item_path(images_dir, file_path)
+            if image_path:
+                filename = os.path.basename(image_path)
+                if os.path.isfile(image_path):
                     try:
                         os.remove(image_path)
                         deleted_count += 1
@@ -1331,21 +1326,11 @@ async def delete_rejected(request):
         for item in rejected:
             file_path = item.get("file", "")
 
-            # Parse filename from various formats
-            if file_path.startswith("/view?"):
-                parsed_url = urllib.parse.urlparse(file_path)
-                url_params = urllib.parse.parse_qs(parsed_url.query)
-                filename = url_params.get("filename", [""])[0]
-            elif file_path.startswith("./images/"):
-                filename = file_path[9:]
-            elif "filename=" in file_path:
-                filename = file_path.split("filename=")[-1].split("&")[0]
-            else:
-                filename = os.path.basename(file_path)
-
-            if filename:
-                image_path = os.path.join(images_dir, filename)
-                if os.path.exists(image_path):
+            # Only a bare file name inside this session's images folder is ever deleted
+            image_path = _session_item_path(images_dir, file_path)
+            if image_path:
+                filename = os.path.basename(image_path)
+                if os.path.isfile(image_path):
                     try:
                         os.remove(image_path)
                         deleted_count += 1
@@ -1399,8 +1384,15 @@ async def scan_directory_route(request):
         if not os.path.isabs(directory_path):
             return web.json_response({"error": "Path must be absolute"}, status=400)
 
+        _roots = _pg_scan_roots([folder_paths.get_output_directory(), folder_paths.get_input_directory()])
+        if not _pg_scan_path_allowed(directory_path, _roots):
+            return web.json_response({"error": (
+                "This folder is not in the scan allowlist. ComfyUI's output and input folders are always "
+                f"allowed; add other folders (one per line) to {_PG_ALLOWLIST} on this machine, "
+                "or set the USCG_SCAN_ROOTS environment variable, then try again.")}, status=403)
+
         if not os.path.isdir(directory_path):
-            return web.json_response({"error": f"Directory not found: {directory_path}"}, status=404)
+            return web.json_response({"error": "Directory not found"}, status=404)
 
         # Auto-generate session name from directory if not provided
         if not session_name:

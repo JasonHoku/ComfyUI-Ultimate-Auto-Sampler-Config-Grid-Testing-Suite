@@ -9,3 +9,4 @@ pytest.ini
 .github/
 CONTRIBUTING.md
 ProjectStructure.md
+scan_allowlist.txt
