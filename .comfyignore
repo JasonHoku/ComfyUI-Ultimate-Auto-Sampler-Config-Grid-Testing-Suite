@@ -10,3 +10,4 @@ pytest.ini
 CONTRIBUTING.md
 ProjectStructure.md
 scan_allowlist.txt
+tools/

@@ -118,11 +118,9 @@ def test_scan_roots(tree, monkeypatch, tmp_path):
     allow.write_text("# comment\n" + os.path.join(tree["tmp"], "datasets") + "  # inline\n\nrelative/ignored\n",
                      encoding="utf-8")
     monkeypatch.setattr(pg, "SCAN_ALLOWLIST_FILE", str(allow))
-    monkeypatch.setenv(pg.SCAN_ROOTS_ENV, os.path.join(tree["tmp"], "envroot"))
     roots = pg.scan_roots([tree["out"], None])
     assert pg.scan_path_allowed(os.path.join(tree["out"], "x"), roots)
     assert pg.scan_path_allowed(os.path.join(tree["tmp"], "datasets", "set1"), roots)
-    assert pg.scan_path_allowed(os.path.join(tree["tmp"], "envroot"), roots)
     assert not pg.scan_path_allowed(os.path.join(tree["tmp"], "datasets-x"), roots)
     assert not pg.scan_path_allowed(tree["tmp"], roots)
     assert "relative/ignored" not in roots
@@ -130,7 +128,6 @@ def test_scan_roots(tree, monkeypatch, tmp_path):
 
 def test_scan_roots_without_allowlist(tree, monkeypatch):
     monkeypatch.setattr(pg, "SCAN_ALLOWLIST_FILE", os.path.join(tree["tmp"], "missing.txt"))
-    monkeypatch.delenv(pg.SCAN_ROOTS_ENV, raising=False)
     assert pg.scan_roots([tree["out"]]) == [tree["out"]]
 
 

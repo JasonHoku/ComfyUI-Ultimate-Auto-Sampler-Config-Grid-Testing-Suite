@@ -8,7 +8,6 @@ import os
 from urllib.parse import parse_qs
 
 SCAN_ALLOWLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_allowlist.txt")
-SCAN_ROOTS_ENV = "USCG_SCAN_ROOTS"
 
 
 def is_within(path, base):
@@ -81,13 +80,11 @@ def item_file_is_safe(file_value, output_dir, allowed_root):
 def scan_roots(default_roots):
     """Folders the directory scanner may read: ComfyUI's own folders plus a local allowlist.
 
-    The allowlist is set on the machine itself (the USCG_SCAN_ROOTS environment variable, or
-    scan_allowlist.txt next to this file, one absolute folder per line, '#' comments). No HTTP
-    route writes either, so a network client cannot widen what the scanner reads.
+    The allowlist is set on the machine itself: scan_allowlist.txt next to this file, one
+    absolute folder per line, '#' comments. No HTTP route writes it, so a network client cannot
+    widen what the scanner reads.
     """
     roots = [r for r in default_roots if r]
-    env = os.environ.get(SCAN_ROOTS_ENV, "")
-    roots += [p.strip() for p in env.split(os.pathsep) if p.strip()]
     try:
         with open(SCAN_ALLOWLIST_FILE, "r", encoding="utf-8-sig") as f:
             for line in f:

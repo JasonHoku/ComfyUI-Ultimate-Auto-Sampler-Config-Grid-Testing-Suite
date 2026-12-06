@@ -1388,8 +1388,7 @@ async def scan_directory_route(request):
         if not _pg_scan_path_allowed(directory_path, _roots):
             return web.json_response({"error": (
                 "This folder is not in the scan allowlist. ComfyUI's output and input folders are always "
-                f"allowed; add other folders (one per line) to {_PG_ALLOWLIST} on this machine, "
-                "or set the USCG_SCAN_ROOTS environment variable, then try again.")}, status=403)
+                f"allowed; add other folders (one per line) to {_PG_ALLOWLIST} on this machine, then try again.")}, status=403)
 
         if not os.path.isdir(directory_path):
             return web.json_response({"error": "Directory not found"}, status=404)
