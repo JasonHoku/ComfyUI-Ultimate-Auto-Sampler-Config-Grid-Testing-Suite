@@ -5,7 +5,7 @@ Everything that reads, copies, links or deletes a file named by a manifest or a 
 through this module. Pure stdlib, no ComfyUI imports, so it is unit-tested directly.
 """
 import os
-import urllib.parse
+from urllib.parse import parse_qs
 
 SCAN_ALLOWLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_allowlist.txt")
 SCAN_ROOTS_ENV = "USCG_SCAN_ROOTS"
@@ -44,7 +44,7 @@ def parse_item_file(file_value):
         return "", ""
     if file_value.startswith("/view?") or "filename=" in file_value:
         query = file_value.split("?", 1)[1] if "?" in file_value else file_value
-        params = urllib.parse.parse_qs(query)
+        params = parse_qs(query)
         return params.get("filename", [""])[0], params.get("subfolder", [""])[0]
     if file_value.startswith("./images/"):
         return file_value[len("./images/"):], ""
