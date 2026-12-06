@@ -1,6 +1,6 @@
 """Thin facade for the ComfyUI-USCG-CivitAI companion plugin.
 
-The CivitAI metadata lookup (urlopen against civitai.com) lives in the
+The CivitAI metadata lookup (requests to civitai.com) lives in the
 companion plugin. This file just detects companion presence and forwards
 calls to it. SILENT fallback (returns None) when companion missing —
 NOT a RuntimeError, because:

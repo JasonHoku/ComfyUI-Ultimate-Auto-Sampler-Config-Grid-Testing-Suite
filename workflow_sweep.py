@@ -11,7 +11,7 @@ Pure helpers (no torch / server at import time) for:
 The runner (`workflow_sweep_runner.py`) feeds the resulting prompts to ComfyUI's queue and the
 `USCGSweepCollect` node (`workflow_sweep_collect.py`) turns each job's image into a manifest item.
 
-IMPORTANT: no network code, no subprocess, no eval/exec here (registry yara scan, brief rule 2).
+IMPORTANT: no network code, no process spawning, no dynamic code here (registry policy, brief rule 2).
 Workflow JSON is only ever request-body data; nothing in this module reads a user-supplied path.
 """
 

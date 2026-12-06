@@ -1,7 +1,7 @@
 """Thin facade for the ComfyUI-USCG-Distributed companion plugin.
 
 All Distribution code (DistributionManager, WorkerThread, HTTP routes,
-LAN socket discovery, urlopen calls) lives in the companion plugin.
+LAN discovery, worker requests) lives in the companion plugin.
 This file just detects companion presence and forwards calls to it.
 
 See:

@@ -137,7 +137,7 @@ Images saved as WebP at `output/benchmarks/{session}/images/img_{id}.webp`
 - **Path security:** All endpoints use `_is_path_within()` + `re.sub(r'[^\w\-]', '', name)` sanitization
 - **Dashboard updates:** `PromptServer.send_sync("ultimate_grid.update", {...})` → `dashboard.js` → `postMessage()` → iframe
 - **No outbound network code in this package**: CivitAI, Remote VAE and Distribution network calls live in the companion plugins; `civitai.py`, `remote_vae.py` and `distribution.py` only detect the companion and forward to it. `network_utils.py` no longer exists.
-- **No `subprocess`, `os.system`, `eval()`, `exec()`** — blocked by security scanner
+- **No process spawning or dynamic code execution** in this package (registry security policy)
 - **LoRA string format:** `"name:model_str:clip_str"`, stacked with `" + "` separator
 - **Prompt nesting:** Flat list = OR, nested lists = AND (Cartesian product). Recursive in `parse_prompt_input_nested()`
 
