@@ -116,7 +116,7 @@ def test_changelog_newest_entry():
     text = _read("README.md")
     start = text.index("## 📝 Changelog")
     first = re.search(r"^### (Update .*)$", text[start:], re.M)
-    assert first and first.group(1).startswith("Update 11/9/26"), \
+    assert first and first.group(1).startswith("Update 12/6/26"), \
         f"newest changelog entry is {first.group(1) if first else None!r}"
     assert "### Update 11/4/26" in text[start:], "the 11/4/26 entries must stay in the changelog"
 

@@ -1899,6 +1899,13 @@ After modifying backend Python files, restart ComfyUI. After modifying `web/` JS
 
 ## 📝 Changelog
 
+### Update 12/6/26: Do Not Run On Master, Encode on Worker, file-path hardening
+* 🌐 **Do Not Run On Master:** a Distribution setting that leaves all generation to the workers.
+* 🧠 **Encode on Worker #N:** the shared text-encoding pass runs on a chosen worker and the master relays the encodings to every worker. Needs the updated ComfyUI-USCG-Distributed companion; falls back to master encoding otherwise.
+* 🔒 **File-path hardening:** every file a manifest or request names (export favorites, delete non-favorites / rejected, overwrite, LoRA metadata cache) must stay inside its folder; `../`, absolute, other-drive and network paths are refused.
+* 📂 **Scan External Directory allowlist:** ComfyUI's output and input folders are always allowed. To scan any other folder, add it (one absolute path per line) to `scan_allowlist.txt` in this node's folder.
+* 🧩 **GGUF:** USCG now only uses the ComfyUI-GGUF modules ComfyUI already loaded; if GGUF failed to load at startup you get a clear restart message.
+
 ### Update 11/9/26: Load prompts from a previous run
 * 🔁 **Dashboard Upscale: HiRes model:** run the HiRes passes of a Dashboard upscale (for example every favorite) through a different checkpoint, LoRA stack, VAE, sampler, scheduler, CFG and clip skip, and copy those settings from any previous run with **From a previous run…**.
 * 📂 **Load prompts:** new button in the Builder's Global Prompts section. Pick an earlier run and load only its prompts (global, per-config, or the distinct prompts found on its images), with per-prompt image and ★ favorite counts, a ★ Favorited shortcut, and Replace or Add. Config arrays, session name and run settings are not touched.
